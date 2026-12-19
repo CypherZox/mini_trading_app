@@ -20,6 +20,7 @@ const defaultTimeout = 5 * time.Second
 type Config struct {
 	DataURL    string // e.g. https://data.alpaca.markets
 	TradingURL string // e.g. https://paper-api.alpaca.markets (assets, calendar)
+	StreamURL  string // e.g. wss://stream.data.alpaca.markets/v2/iex
 	APIKey     string
 	SecretKey  string
 	Timeout    time.Duration // defaults to 5s
@@ -35,6 +36,9 @@ type Client interface {
 	CryptoBars(ctx context.Context, a Asset, timeframe string, start, end time.Time) ([]Bar, error)
 	// Calendar returns NYSE trading days from start to end, dates inclusive.
 	Calendar(ctx context.Context, start, end time.Time) ([]CalendarDay, error)
+	// Snapshots returns US stocks' latest trade, quote and daily bars (IEX) in one call;
+	// symbols Alpaca has no stock data for are absent.
+	Snapshots(ctx context.Context, symbols []string) (SnapshotsResponse, error)
 }
 
 // APIError is a non-2xx response. It holds no response text, so it is safe to log.

@@ -70,3 +70,19 @@ func (mr *MockTokenIssuerMockRecorder) Verify(token any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Verify", reflect.TypeOf((*MockTokenIssuer)(nil).Verify), token)
 }
+
+// VerifyWithExpiry mocks base method.
+func (m *MockTokenIssuer) VerifyWithExpiry(token string) (string, time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "VerifyWithExpiry", token)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(time.Time)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// VerifyWithExpiry indicates an expected call of VerifyWithExpiry.
+func (mr *MockTokenIssuerMockRecorder) VerifyWithExpiry(token any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VerifyWithExpiry", reflect.TypeOf((*MockTokenIssuer)(nil).VerifyWithExpiry), token)
+}

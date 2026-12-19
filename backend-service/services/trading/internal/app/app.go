@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	"github.com/CypherZox/sarwa_mini_trading/backend-service/pkg/consumer"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/pkg/httpx"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/pkg/logger"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/pkg/middleware"
@@ -13,6 +14,7 @@ import (
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/config"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/health"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/instruments"
+	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/prices"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/watchlist"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/migrations"
 	"go.uber.org/fx"
@@ -40,6 +42,21 @@ func New() *fx.App {
 			},
 			// The home list reads the watchlist through an interface it declares itself.
 			func(s watchlist.Service) instruments.WatchlistReader { return s },
+			// One Alpaca stream connection per process; Alpaca allows one per account.
+			func(cfg config.Config, log *zap.Logger) alpaca.Stream {
+				return alpaca.NewStream(alpaca.Config{
+					StreamURL: cfg.AlpacaStreamURL,
+					APIKey:    cfg.AlpacaAPIKey,
+					SecretKey: cfg.AlpacaSecretKey,
+				}, log)
+			},
+			// The stream socket checks tokens and their expiry through its own interface.
+			func(t auth.TokenIssuer) prices.TokenVerifier { return t },
+			func(cfg config.Config) prices.Config {
+				return prices.Config{AllowedOrigins: cfg.AllowedOrigins, BackfillInterval: cfg.QuoteBackfillInterval}
+			},
+			// Owns every background goroutine: started with the app, stopped and awaited with it.
+			consumer.NewRunner,
 			newRouter,
 		),
 		fx.WithLogger(func(log *zap.Logger) fxevent.Logger {
@@ -53,6 +70,7 @@ func New() *fx.App {
 		watchlist.Module,
 		instruments.Module,
 		bars.Module,
+		prices.Module,
 		// Invokes run in order, and so do the start hooks they add: the schema is
 		// up to date before the server accepts its first request.
 		fx.Invoke(runMigrations),

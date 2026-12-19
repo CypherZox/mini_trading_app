@@ -167,52 +167,73 @@ Two hosts: market data is on `data.alpaca.markets` (`ALPACA_DATA_URL`), and asse
 
 ## 7. Live prices
 
-### 7.1 Upstream (Decided)
+### 7.1 Upstream (Built: stocks)
 
-- The backend owns a fixed list of instruments. The free Alpaca plan allows 30 symbols on the stock stream, so the list stays within that.
-- It subscribes to the whole list once and fans prices out to clients.
-- Stocks and crypto are separate streams. The connection limit, usually 1, applies to each endpoint, so one of each can run together. The limit is per Alpaca user, not per key, so a second server on the same account gets error `406`. Local development should use `FAKEPACA` or a separate account while the deployed backend is running.
-- Alpaca disconnects slow readers, so reading the stream never waits on sending to clients.
-- The `FAKEPACA` test stream runs at all hours and is used for development only.
+Feature 001 ([`001-live-quotes`](001-live-quotes/plan.md)). Stocks only; crypto streaming is out of scope for now.
+
+- **On demand.** Nothing is subscribed until a client subscribes to a symbol, and the backend doesn't connect to Alpaca before then. Symbols are reference-counted across clients: subscribed at Alpaca on the first client, unsubscribed after the last one leaves. The connection then stays open.
+- **Trades and quotes** are subscribed for each symbol on the IEX stream, one subscribe or unsubscribe request at a time.
+- **15 symbols at once, shared by every user.** The free plan's limit of 30 counts each symbol once per channel; 16 symbols on both channels got error `405` (checked 2026-12-19, [research R2](001-live-quotes/research.md)). Past 15, a client gets `symbol_limit` for the extra symbols, so the app should subscribe only to the rows on screen.
+- **One stream connection per Alpaca account.** A second server, a laptop running `make run`, or an Insomnia stream on the same keys gets error `406` on whichever connects second. Local development should use the `FAKEPACA` test stream (it runs at all hours; development only) or a separate account while the deployed backend is running.
+- **Reading never waits on clients.** The read loop only updates the in-memory price and each client's latest-quote map; Alpaca disconnects slow readers.
+- **Reconnect** with full-jitter backoff (a random delay under a cap that doubles from 1 s to 60 s), re-authenticate, resubscribe the whole set. Clients get `status: reconnecting`, then `live`. Error `402` (bad keys) stops retrying: `status: unavailable` until a restart.
 
 **Where the price comes from:**
 
 | Market | Price | Why |
 |---|---|---|
-| Stocks | Last trade | Outside market hours the bid and ask are too far apart. AAPL showed 310.12 / 343.10 against a last trade of 326.52 |
-| Crypto | Midpoint of bid and ask | Trades are too rare on Alpaca's venue. ETH's last trade was 31 minutes old while its quote was 2 seconds old |
+| Stocks | Last trade; before the first trade, the quote midpoint (one side 0 → the other side; both 0 → no price) | Outside market hours the bid and ask are too far apart. AAPL showed 310.12 / 343.10 against a last trade of 326.52 |
+| Crypto (not streamed yet) | Midpoint of bid and ask | Trades are too rare on Alpaca's venue. ETH's last trade was 31 minutes old while its quote was 2 seconds old |
 
 Figures checked on 2026-12-17 at 11:56 UTC. Alpaca's own crypto bars also use quote midpoints, so charts and live prices agree.
 
-- On disconnect the backend reconnects with exponential backoff and jitter, then resubscribes.
-- Ticks older than the latest one for that symbol are dropped.
+- A trade older than the current price is dropped. A trade at the same or a newer time replaces a quote-based price; a quote never replaces a trade-based price, but always updates bid and ask unless it is older than the last quote.
+- **Snapshots backfill.** Every 2 s (`QUOTE_BACKFILL_INTERVAL`), subscribed symbols with no price, or whose previous close isn't known yet, are filled with one `GET /v2/stocks/snapshots?symbols=…&feed=iex` call: `latestTrade`, then `latestQuote`, and `prevDailyBar.c` as the previous close. No call when nothing is missing, so at most 30 calls a minute of the 200 allowed.
+- **Unavailable symbols.** A symbol still without a price after 5 completed backfill runs (a failed call doesn't count) is reported once as `unavailable` and no longer polled until a client subscribes to it again. Alpaca's stream accepts unknown, crypto and malformed symbols without an error, so they end up here.
 
-### 7.2 Client WebSocket: `/v1/stream` (Proposed)
+### 7.2 Client WebSocket: `/v1/stream` (Built)
 
-Browsers can't set an `Authorization` header on a WebSocket, so the token is the first message. It never goes in the URL, where it could be logged. The server closes a connection that doesn't authenticate within 5 seconds.
+Contract: [`001-live-quotes/contracts/stream.asyncapi.yaml`](001-live-quotes/contracts/stream.asyncapi.yaml).
+
+Browsers can't set an `Authorization` header on a WebSocket, so the token is the first message. It never goes in the URL, where it could be logged. A connection that doesn't authenticate within 5 seconds gets `unauthorized` and is closed. Before the access token expires, the app sends a new `auth` with a fresh token on the same socket; a token for a different user is refused. If the token expires without one, the server sends `token_expired` and closes.
 
 | Direction | Message |
 |---|---|
-| Client | `{"type":"auth","token":"..."}` |
-| Client | `{"type":"subscribe","symbols":["AAPL"]}` |
-| Client | `{"type":"unsubscribe","symbols":["AAPL"]}` |
-| Server | `{"type":"ready"}` |
-| Server | `{"type":"snapshot","data":[Quote]}` after each subscribe |
+| Client | `{"type":"auth","token":"..."}`: first, and again with each fresh token |
+| Client | `{"type":"subscribe","symbols":["AAPL"]}`: up to 30 symbols |
+| Client | `{"type":"unsubscribe","symbols":["AAPL"]}`: no reply |
+| Server | `{"type":"ready"}` after the first valid auth, followed by `status` when the upstream isn't live |
+| Server | `{"type":"snapshot","data":[Quote]}` after each subscribe: the requested symbols that have a price |
 | Server | `{"type":"quotes","data":[Quote]}` |
-| Server | `{"type":"status","upstream":"live"}` or `"reconnecting"` |
-| Server | `{"type":"error","code":"...","message":"..."}` |
+| Server | `{"type":"status","upstream":"live"}`, `"reconnecting"` or `"unavailable"` |
+| Server | `{"type":"unavailable","symbols":["BTCUSD"]}`: these will get no price; sent once until subscribed again |
+| Server | `{"type":"error","code":"...","message":"...","symbols":[...]}` |
 
 ```ts
 type Quote = {
   symbol: string;
-  price: number;
-  previousClose: number | null;
-  asOf: number;     // ms since epoch, from Alpaca: trade time for stocks, quote time for crypto
-  sentAt: number;   // ms since epoch, when our backend sent it
+  price: number;                // last trade; before the first trade, the quote midpoint
+  basis: "trade" | "quote";     // which of the two `price` is
+  bid: number | null;           // latest bid; null when none
+  ask: number | null;
+  previousClose: number | null; // previous session's close; null until known
+  asOf: number;                 // ms since epoch, Alpaca's time of the trade or quote behind `price`
+  sentAt: number;               // ms since epoch, when our backend sent it
+  source: "ws" | "api";         // the stream, or the snapshots backfill
 };
 ```
 
-The server keeps only the latest quote per symbol and sends at most one batch every 100 ms per client. A slow client therefore misses intermediate prices but never builds up a backlog.
+| Error code | Meaning | Socket |
+|---|---|---|
+| `bad_request` | Malformed JSON, unknown `type`, no symbols or more than 30 | Stays open |
+| `invalid_symbol` | Symbols that fail the format check, listed in `symbols`; the rest of the message is still processed | Stays open |
+| `symbol_limit` | The 15-symbol upstream limit is reached; the refused symbols are in `symbols` | Stays open |
+| `unauthorized` | Missing, late, invalid or another user's token, or a message before auth | Closed, 1008 |
+| `token_expired` | The token expired without a fresh one | Closed, 1008 |
+
+Other closes: `1008 slow_client` when a client can't keep up (its write takes over 5 s or 16 control messages are waiting), `1009` for a message over 4,096 bytes, `1001` when the server stops. A browser `Origin` must be the server's host or listed in `ALLOWED_ORIGINS`; native apps send none and need no setting.
+
+The server keeps only the latest quote per symbol and sends at most one batch every 100 ms per client. A slow client therefore misses intermediate prices but never builds up a backlog, and never delays other clients.
 
 ### 7.3 Client handling (Decided)
 
@@ -269,7 +290,7 @@ The composite key makes adding the same symbol twice harmless.
 
 ## 12. Configuration
 
-**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`.
+**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`, `ALPACA_STREAM_URL` (default `wss://stream.data.alpaca.markets/v2/iex`), `QUOTE_BACKFILL_INTERVAL` (default `2s`), `ALLOWED_ORIGINS` (comma-separated browser origins for `/v1/stream`; empty by default).
 **Next:** database URL, token signing key.
 
 Secrets live only in the backend's environment. Anything named `EXPO_PUBLIC_*` ships in the app and is public.

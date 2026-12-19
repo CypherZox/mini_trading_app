@@ -24,6 +24,9 @@ type TokenIssuer interface {
 	Issue(userID string) (token string, expiresAt time.Time, err error)
 	// Verify returns the token's user ID, or ErrInvalidToken whatever the reason.
 	Verify(token string) (userID string, err error)
+	// VerifyWithExpiry is Verify plus the token's exp claim, for connections that must close
+	// when the token runs out.
+	VerifyWithExpiry(token string) (userID string, expiresAt time.Time, err error)
 }
 
 type tokenIssuer struct {
@@ -79,6 +82,16 @@ func (i *tokenIssuer) Issue(userID string) (string, time.Time, error) {
 }
 
 func (i *tokenIssuer) Verify(token string) (string, error) {
+	userID, _, err := i.parse(token)
+	return userID, err
+}
+
+func (i *tokenIssuer) VerifyWithExpiry(token string) (string, time.Time, error) {
+	return i.parse(token)
+}
+
+// parse is the one place tokens are checked, so Verify and VerifyWithExpiry can't drift apart.
+func (i *tokenIssuer) parse(token string) (string, time.Time, error) {
 	var claims jwt.RegisteredClaims
 	_, err := i.parser.ParseWithClaims(token, &claims, func(t *jwt.Token) (any, error) {
 		if kid, _ := t.Header["kid"].(string); kid != i.kid {
@@ -86,10 +99,11 @@ func (i *tokenIssuer) Verify(token string) (string, error) {
 		}
 		return i.key, nil
 	})
+	// WithExpirationRequired guarantees ExpiresAt is set when err is nil.
 	if err != nil || !isUUID(claims.Subject) {
-		return "", ErrInvalidToken
+		return "", time.Time{}, ErrInvalidToken
 	}
-	return claims.Subject, nil
+	return claims.Subject, claims.ExpiresAt.Time, nil
 }
 
 // isUUID reports whether s has the canonical 8-4-4-4-12 hex form.

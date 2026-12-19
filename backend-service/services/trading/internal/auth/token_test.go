@@ -204,3 +204,57 @@ func TestVerifyRejects(t *testing.T) {
 		}
 	})
 }
+
+// Feature 001 research R9: the socket needs the token's expiry to close on time.
+func TestVerifyWithExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		issuer := auth.NewTokenIssuer(newKey(t), accessTTL)
+		token, expiresAt, err := issuer.Issue(testUserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		userID, gotExp, err := issuer.VerifyWithExpiry(token)
+		if err != nil {
+			t.Fatalf("VerifyWithExpiry: %v", err)
+		}
+		if userID != testUserID {
+			t.Errorf("user ID = %q, want %q", userID, testUserID)
+		}
+		if !gotExp.Equal(expiresAt) {
+			t.Errorf("expiresAt = %v, want %v (from Issue)", gotExp, expiresAt)
+		}
+	})
+}
+
+// Feature 001 research R9: VerifyWithExpiry refuses exactly what Verify refuses.
+func TestVerifyWithExpiryRejectsLikeVerify(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := newKey(t)
+		kid := kidFor(key)
+		issuer := auth.NewTokenIssuer(key, accessTTL)
+		with := func(edit func(jwt.MapClaims)) jwt.MapClaims {
+			c := validClaims()
+			edit(c)
+			return c
+		}
+
+		cases := map[string]string{
+			"wrong kid":       sign(t, jwt.SigningMethodHS256, key, "other-kid", validClaims()),
+			"other key":       sign(t, jwt.SigningMethodHS256, newKey(t), kid, validClaims()),
+			"expired 31s ago": sign(t, jwt.SigningMethodHS256, key, kid, with(func(c jwt.MapClaims) { c["exp"] = time.Now().Add(-31 * time.Second).Unix() })),
+			"sub not a UUID":  sign(t, jwt.SigningMethodHS256, key, kid, with(func(c jwt.MapClaims) { c["sub"] = "user-1" })),
+			"empty":           "",
+			"garbage":         "abc.def.ghi",
+		}
+		for _, name := range slices.Sorted(maps.Keys(cases)) {
+			userID, exp, err := issuer.VerifyWithExpiry(cases[name])
+			if !errors.Is(err, auth.ErrInvalidToken) {
+				t.Errorf("%s: err = %v, want ErrInvalidToken", name, err)
+			}
+			if userID != "" || !exp.IsZero() {
+				t.Errorf("%s: got %q, %v; want empty values", name, userID, exp)
+			}
+		}
+	})
+}

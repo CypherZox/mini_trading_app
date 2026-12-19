@@ -28,6 +28,12 @@ type Config struct {
 	AlpacaDataURL   string
 	// AlpacaTradingURL hosts assets and the market calendar (paper or live).
 	AlpacaTradingURL string
+	// AlpacaStreamURL is the market data WebSocket (IEX feed).
+	AlpacaStreamURL string
+	// QuoteBackfillInterval is how often symbols without a price are filled from snapshots.
+	QuoteBackfillInterval time.Duration
+	// AllowedOrigins are extra browser origins (host patterns) allowed to open /v1/stream.
+	AllowedOrigins []string
 
 	DatabaseURL string
 
@@ -54,11 +60,12 @@ func Load() (Config, error) {
 	refreshTTL, err9 := duration("REFRESH_TOKEN_TTL", 720*time.Hour)
 	refreshPerMinute, err10 := positiveInt("REFRESH_RATE_PER_MINUTE", 30)
 	refreshBurst, err11 := positiveInt("REFRESH_RATE_BURST", 10)
+	backfill, err12 := duration("QUOTE_BACKFILL_INTERVAL", 2*time.Second)
 	var errTTL error
 	if err8 == nil && err9 == nil && refreshTTL <= accessTTL {
 		errTTL = errors.New("REFRESH_TOKEN_TTL must be longer than ACCESS_TOKEN_TTL")
 	}
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, errTTL); err != nil {
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, errTTL); err != nil {
 		return Config{}, fmt.Errorf("load config: %w", err)
 	}
 	return Config{
@@ -71,6 +78,10 @@ func Load() (Config, error) {
 		AlpacaSecretKey:    alpacaSecret,
 		AlpacaDataURL:      str("ALPACA_DATA_URL", "https://data.alpaca.markets"),
 		AlpacaTradingURL:   str("ALPACA_TRADING_URL", "https://paper-api.alpaca.markets"),
+		AlpacaStreamURL:    str("ALPACA_STREAM_URL", "wss://stream.data.alpaca.markets/v2/iex"),
+
+		QuoteBackfillInterval: backfill,
+		AllowedOrigins:        list("ALLOWED_ORIGINS"),
 
 		DatabaseURL:          databaseURL,
 		JWTSigningKey:        signingKey,
@@ -135,6 +146,17 @@ func positiveInt(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("%s must be a positive integer, got %q", key, v)
 	}
 	return n, nil
+}
+
+// list splits a comma-separated variable, trimming spaces and dropping empty entries.
+func list(key string) []string {
+	var out []string
+	for part := range strings.SplitSeq(os.Getenv(key), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func prefixes(key string) ([]netip.Prefix, error) {

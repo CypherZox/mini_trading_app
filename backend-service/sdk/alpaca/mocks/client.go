@@ -102,6 +102,21 @@ func (mr *MockClientMockRecorder) MostActives(ctx, by, top any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MostActives", reflect.TypeOf((*MockClient)(nil).MostActives), ctx, by, top)
 }
 
+// Snapshots mocks base method.
+func (m *MockClient) Snapshots(ctx context.Context, symbols []string) (alpaca.SnapshotsResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Snapshots", ctx, symbols)
+	ret0, _ := ret[0].(alpaca.SnapshotsResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Snapshots indicates an expected call of Snapshots.
+func (mr *MockClientMockRecorder) Snapshots(ctx, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Snapshots", reflect.TypeOf((*MockClient)(nil).Snapshots), ctx, symbols)
+}
+
 // StockBars mocks base method.
 func (m *MockClient) StockBars(ctx context.Context, a alpaca.Asset, timeframe string, start, end time.Time) ([]alpaca.Bar, error) {
 	m.ctrl.T.Helper()
