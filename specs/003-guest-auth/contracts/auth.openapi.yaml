@@ -1,0 +1,192 @@
+openapi: 3.0.3
+info:
+  title: "backend-service: auth"
+  version: 0.1.0
+  description: >
+    Guest sign-in, token refresh and logout for feature 003. Every response from these routes has
+    Cache-Control: no-store and X-Request-ID. Times are milliseconds since the epoch. Error shape is
+    shared with every endpoint (00-architecture §6). Protected routes elsewhere use bearerAuth and
+    answer 401 "unauthorized" with WWW-Authenticate: Bearer.
+paths:
+  /v1/auth/guest:
+    post:
+      operationId: signInGuest
+      summary: Find or create the app's single user and issue a token pair
+      requestBody:
+        required: false
+        description: Empty, or an empty object.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          $ref: "#/components/responses/TokenPair"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /v1/auth/refresh:
+    post:
+      operationId: refreshTokens
+      summary: Rotate a refresh token and issue a new pair in the same family
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/TokenPair"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          description: >
+            invalid_refresh_token (unknown or expired) or refresh_token_reused (already used or
+            revoked; the whole family is now revoked). Either way, sign in again with /v1/auth/guest.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/RequestID" }
+            Cache-Control: { $ref: "#/components/headers/NoStore" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                invalid:
+                  value: { error: { code: invalid_refresh_token, message: Sign in again., requestId: 5GQ3EXAMPLE } }
+                reused:
+                  value: { error: { code: refresh_token_reused, message: Sign in again., requestId: 5GQ3EXAMPLE } }
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the refresh token's family. Always 204, whether or not the token existed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "204":
+          description: Logged out
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/RequestID" }
+            Cache-Control: { $ref: "#/components/headers/NoStore" }
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    RequestID:
+      required: true
+      schema: { type: string }
+    NoStore:
+      required: true
+      schema: { type: string, enum: [no-store] }
+    RetryAfter:
+      required: true
+      description: Seconds to wait
+      schema: { type: integer, minimum: 1 }
+  responses:
+    TokenPair:
+      description: A new token pair
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TokenPair" }
+    InvalidRequest:
+      description: Malformed JSON, an unknown field, trailing data, a body over 4 KB, or a missing refreshToken
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many requests from this client
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: Unexpected failure; no details are given
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    RefreshTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 1
+    TokenPair:
+      type: object
+      additionalProperties: false
+      required: [tokenType, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]
+      properties:
+        tokenType:
+          type: string
+          enum: [Bearer]
+        accessToken:
+          type: string
+          description: HS256 JWT, valid for 15 minutes. Send as Authorization Bearer.
+        accessTokenExpiresAt:
+          type: integer
+          format: int64
+          description: ms since epoch
+        refreshToken:
+          type: string
+          description: Opaque, 43 characters of base64url. Single use; store the new one after every refresh.
+        refreshTokenExpiresAt:
+          type: integer
+          format: int64
+          description: ms since epoch; 30 days after issue
+      example:
+        tokenType: Bearer
+        accessToken: eyJhbGciOiJIUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9.e30.signature
+        accessTokenExpiresAt: 1797609600000
+        refreshToken: 3q2-7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        refreshTokenExpiresAt: 1800200700000
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [invalid_request, unauthorized, invalid_refresh_token, refresh_token_reused, rate_limited, internal]
+            message:
+              type: string
+            requestId:
+              type: string

@@ -1,0 +1,38 @@
+# Compiled binaries. `make build` writes bin/trading; a bare `go build` of the
+# server package writes ./server in the module root.
+bin/
+/server
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries and coverage output from `go test`.
+*.test
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+coverage/
+
+# Optional vendored modules. This repo uses the module cache, not vendor/.
+vendor/
+
+# Go workspace files are per-machine unless the team commits them on purpose.
+go.work
+go.work.sum
+
+# Delve debugger binaries.
+__debug_bin
+__debug_bin*
+
+# Local secrets. .env.example is the committed template.
+.env
+.env.*
+!.env.example
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db

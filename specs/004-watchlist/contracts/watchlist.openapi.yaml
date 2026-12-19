@@ -1,0 +1,170 @@
+openapi: 3.0.3
+info:
+  title: "backend-service: watchlist"
+  version: 0.1.0
+  description: >
+    The signed-in user's watchlist, feature 004. Every route needs an access token (feature 003).
+    Every response has Cache-Control: no-store and X-Request-ID. Every success returns the whole
+    watchlist after the request, newest added first. Times are milliseconds since the epoch. Error
+    shape is shared with every endpoint (00-architecture §6). Requests have no body; any body is ignored.
+security:
+  - bearerAuth: []
+paths:
+  /v1/watchlist:
+    get:
+      operationId: listWatchlist
+      summary: The user's watchlist, newest added first
+      responses:
+        "200":
+          $ref: "#/components/responses/Watchlist"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /v1/watchlist/{symbol}:
+    parameters:
+      - $ref: "#/components/parameters/Symbol"
+    put:
+      operationId: addToWatchlist
+      summary: Add a symbol. Adding one that is already there succeeds and changes nothing.
+      responses:
+        "200":
+          $ref: "#/components/responses/Watchlist"
+        "400":
+          $ref: "#/components/responses/InvalidSymbol"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/WatchlistFull"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: removeFromWatchlist
+      summary: Remove a symbol. Removing one that isn't there succeeds and changes nothing.
+      responses:
+        "200":
+          $ref: "#/components/responses/Watchlist"
+        "400":
+          $ref: "#/components/responses/InvalidSymbol"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Internal"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Symbol:
+      name: symbol
+      in: path
+      required: true
+      description: >
+        1 to 15 letters, digits, "." or "-", not only dots. Case doesn't matter; it is stored and
+        returned upper-case.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9.-]{1,15}$"
+      examples:
+        plain: { value: NVDA }
+        lowerCase: { value: brk.b }
+  headers:
+    RequestID:
+      required: true
+      schema: { type: string }
+    NoStore:
+      required: true
+      schema: { type: string, enum: [no-store] }
+    Challenge:
+      required: true
+      description: Bearer when the header is missing, otherwise Bearer error="invalid_token"
+      schema: { type: string }
+  responses:
+    Watchlist:
+      description: The whole watchlist after the request
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Watchlist" }
+    InvalidSymbol:
+      description: The symbol doesn't match the format. Nothing changed.
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: invalid_symbol, message: 'Use 1 to 15 letters, digits, "." or "-".', requestId: 5GQ3EXAMPLE } }
+    WatchlistFull:
+      description: 24 symbols are saved and this one is new. Nothing changed.
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: watchlist_full, message: Your watchlist can hold up to 24 symbols. Remove one to add another., requestId: 5GQ3EXAMPLE } }
+    Unauthorized:
+      description: Missing, malformed, expired or altered access token, or a user that no longer exists
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        WWW-Authenticate: { $ref: "#/components/headers/Challenge" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: Unexpected failure; no details are given
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/RequestID" }
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Watchlist:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 24
+          description: Newest added first. Always an array, empty when nothing is saved.
+          items: { $ref: "#/components/schemas/Item" }
+      example:
+        items:
+          - { symbol: NVDA, addedAt: 1797469140059 }
+          - { symbol: BRK.B, addedAt: 1797382740059 }
+    Item:
+      type: object
+      additionalProperties: false
+      required: [symbol, addedAt]
+      properties:
+        symbol:
+          type: string
+          pattern: "^[A-Z0-9.-]{1,15}$"
+        addedAt:
+          type: integer
+          format: int64
+          description: ms since epoch; doesn't change when the symbol is added again
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [invalid_symbol, watchlist_full, unauthorized, internal]
+            message:
+              type: string
+            requestId:
+              type: string

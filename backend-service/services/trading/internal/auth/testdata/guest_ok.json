@@ -1,0 +1,7 @@
+{
+  "tokenType": "Bearer",
+  "accessToken": "header.payload.signature",
+  "accessTokenExpiresAt": 1797469140059,
+  "refreshToken": "q3k1Yx9b0Rk8wq7v5H2eT6s4N1pL0oZ8mC3dF7gJ2aB",
+  "refreshTokenExpiresAt": 1800060240059
+}

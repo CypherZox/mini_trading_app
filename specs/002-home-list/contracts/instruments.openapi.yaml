@@ -1,0 +1,118 @@
+openapi: 3.0.3
+info:
+  title: "backend-service: instruments"
+  version: 0.1.0
+  description: Home list for feature 002. Error shape shared with every endpoint (00-architecture §6).
+paths:
+  /v1/instruments:
+    get:
+      operationId: listInstruments
+      summary: Watchlist (newest first) followed by the most active stocks, 24 items at most
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Home list
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstrumentList"
+        "401":
+          description: Missing or invalid token
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The watchlist couldn't be read
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  headers:
+    RequestID:
+      required: true
+      schema:
+        type: string
+  schemas:
+    InstrumentList:
+      type: object
+      additionalProperties: false
+      required: [items, mostActiveAsOf, warnings]
+      properties:
+        items:
+          type: array
+          maxItems: 24
+          items:
+            $ref: "#/components/schemas/Instrument"
+        mostActiveAsOf:
+          type: integer
+          format: int64
+          nullable: true
+          description: Alpaca's last_updated in ms since epoch; null when the ranking wasn't available or wasn't needed
+        warnings:
+          type: array
+          items:
+            type: string
+            enum: [most_active_unavailable]
+    Instrument:
+      type: object
+      additionalProperties: false
+      required: [symbol, section, mostActive]
+      properties:
+        symbol:
+          type: string
+          minLength: 1
+        section:
+          type: string
+          enum: [watchlist, most_active]
+        mostActive:
+          $ref: "#/components/schemas/MostActive"
+    MostActive:
+      type: object
+      nullable: true
+      description: null for watchlist symbols that aren't in the ranking
+      additionalProperties: false
+      required: [rank, volume, tradeCount]
+      properties:
+        rank:
+          type: integer
+          minimum: 1
+        volume:
+          type: integer
+          format: int64
+          minimum: 0
+        tradeCount:
+          type: integer
+          format: int64
+          minimum: 0
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string

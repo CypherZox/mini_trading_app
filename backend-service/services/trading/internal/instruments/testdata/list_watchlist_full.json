@@ -1,0 +1,8 @@
+{
+  "items": [
+    { "symbol": "TSLA", "section": "watchlist", "mostActive": null },
+    { "symbol": "AAPL", "section": "watchlist", "mostActive": null }
+  ],
+  "mostActiveAsOf": null,
+  "warnings": []
+}
