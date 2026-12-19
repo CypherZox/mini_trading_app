@@ -24,5 +24,10 @@ func NewRoutes(h Handler, l Limiters) []httpx.Route {
 			Pattern: "POST /v1/auth/refresh",
 			Handler: middleware.Chain(http.HandlerFunc(h.Refresh), middleware.NoStore, l.Refresh.Limit),
 		},
+		{
+			Pattern: "POST /v1/auth/logout",
+			// Shares the refresh budget: both take a refresh token, so one limit covers both.
+			Handler: middleware.Chain(http.HandlerFunc(h.Logout), middleware.NoStore, l.Refresh.Limit),
+		},
 	}
 }

@@ -329,3 +329,12 @@ func TestKind_FailedLookup(t *testing.T) {
 		}
 	})
 }
+
+// Feature 006 research R9: a 1Min window asks Alpaca for the 1Min timeframe.
+func TestBars_OneMinuteTimeframe(t *testing.T) {
+	repo, client, _ := newRepo(t)
+	client.EXPECT().Asset(gomock.Any(), "AAPL").Return(stockAsset, nil)
+	k := kind(t, repo, "AAPL")
+	client.EXPECT().StockBars(gomock.Any(), stockAsset, "1Min", win.From, win.To).Return(nil, nil)
+	fetch(t, repo, "AAPL", k, bars.Res1Min, win)
+}

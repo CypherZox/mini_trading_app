@@ -363,3 +363,149 @@ func TestHandler_SubscribeAllInvalidStillSnapshots(t *testing.T) {
 		hangUp(c, done)
 	})
 }
+
+// --- Feature 006: the channels field (research R8). ---
+
+// FR-003: without channels, a subscribe is a prices subscribe, exactly as before.
+func TestHandler_NoChannelsMeansPrices(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t) // strict: a SubscribeBars call would fail the test
+		f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().Unsubscribe(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["AAPL"]}`)
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want nothing", types(got))
+		}
+		hangUp(c, done)
+	})
+}
+
+// FR-001, research R8: channels ["bars"] subscribes candles only, with no snapshot.
+func TestHandler_BarsChannelSubscribesCandles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		f.svc.EXPECT().SubscribeBars(gomock.Any(), []string{"AAPL", "TSLA"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["aapl","TSLA"],"channels":["bars"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want nothing (no snapshot for candles)", types(got))
+		}
+		hangUp(c, done)
+	})
+}
+
+// Research R8: both channels go prices first, then bars; a repeated channel counts once.
+func TestHandler_BothChannelsPricesFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		gomock.InOrder(
+			f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AAPL"}),
+			f.svc.EXPECT().SubscribeBars(gomock.Any(), []string{"AAPL"}),
+			f.svc.EXPECT().Unsubscribe(gomock.Any(), []string{"AAPL"}),
+			f.svc.EXPECT().UnsubscribeBars(gomock.Any(), []string{"AAPL"}),
+		)
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["AAPL"],"channels":["bars","prices","bars"]}`)
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"],"channels":["prices","bars"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want nothing", types(got))
+		}
+		hangUp(c, done)
+	})
+}
+
+// Research R8: a channels field that is empty, not a list of strings, or names an unknown
+// channel is bad_request; nothing in the message is processed; the socket stays open.
+func TestHandler_BadChannels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t) // strict: no service call is expected
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		for _, ch := range []string{`[]`, `"bars"`, `[1]`, `["candles"]`, `["prices","trades"]`, `null`, `{}`} {
+			c.send(`{"type":"subscribe","symbols":["AAPL"],"channels":` + ch + `}`)
+			got := c.received(t)
+			if len(got) != 1 {
+				t.Fatalf("channels %s: got %v, want one bad_request", ch, types(got))
+			}
+			wantError(t, got, "bad_request")
+		}
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"],"channels":["nope"]}`)
+		wantError(t, c.received(t), "bad_request")
+		if _, _, ok := c.closedWith(); ok {
+			t.Fatal("socket closed after bad channels")
+		}
+		hangUp(c, done)
+	})
+}
+
+// FR-002: an invalid symbol is reported once, whatever the channels.
+func TestHandler_InvalidSymbolOnceForBothChannels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().SubscribeBars(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["a b","AAPL"],"channels":["prices","bars"]}`)
+		got := c.received(t)
+		if len(got) != 1 {
+			t.Fatalf("got %v, want one invalid_symbol", types(got))
+		}
+		wantError(t, got, "invalid_symbol", "a b")
+		hangUp(c, done)
+	})
+}
+
+// FR-012: refused candles get symbol_limit naming the bars channel; refused prices don't
+// carry a channel.
+func TestHandler_BarsRefusalNamesChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AMD", "NVDA"}).Return([]string{"AMD"})
+		f.svc.EXPECT().SubscribeBars(gomock.Any(), []string{"AMD", "NVDA"}).Return([]string{"NVDA"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["AMD","NVDA"],"channels":["prices","bars"]}`)
+		got := c.received(t)
+		if len(got) != 2 {
+			t.Fatalf("got %v, want two errors", types(got))
+		}
+		if m := got[0].m; m["code"] != "symbol_limit" || m["symbols"].([]any)[0] != "AMD" {
+			t.Errorf("first = %v, want symbol_limit for AMD's prices", m)
+		} else if _, ok := m["channel"]; ok {
+			t.Errorf("prices refusal carries a channel: %v", m)
+		}
+		if m := got[1].m; m["code"] != "symbol_limit" || m["channel"] != "bars" || m["symbols"].([]any)[0] != "NVDA" {
+			t.Errorf("second = %v, want symbol_limit for NVDA with channel bars", m)
+		}
+		hangUp(c, done)
+	})
+}
+
+// Research R8: unsubscribing candles the client doesn't hold is passed on (the service
+// ignores it) and gets no reply.
+func TestHandler_UnsubscribeBarsNoReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		f.svc.EXPECT().UnsubscribeBars(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"],"channels":["bars"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want no reply", types(got))
+		}
+		hangUp(c, done)
+	})
+}

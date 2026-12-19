@@ -212,3 +212,23 @@ func TestHandler_MarketDataDown(t *testing.T) {
 		})
 	}
 }
+
+// Feature 006 FR-040: a 1Min window is answered with resolution 1Min.
+func TestHandler_OneMinuteWindow(t *testing.T) {
+	mux, svc := newServer(t)
+	svc.EXPECT().Bars(gomock.Any(), "AAPL", url.Values{"resolution": {"1Min"}, "from": {"1797604200"}, "to": {"1797604800"}}).
+		Return(bars.Result{
+			Symbol: "AAPL", Resolution: bars.Res1Min,
+			Window: bars.Window{From: time.Unix(1797604200, 0), To: time.Unix(1797604800, 0)},
+			Bars:   []bars.Bar{{Time: time.Unix(1797604200, 0), Open: 1, High: 2, Low: 0.5, Close: 1.5}},
+		}, nil)
+
+	w := get(mux, "/v1/instruments/AAPL/bars?resolution=1Min&from=1797604200&to=1797604800", goodToken)
+	body := decode(t, w.Body.Bytes())
+	if body["resolution"] != "1Min" || body["from"] != float64(1797604200) {
+		t.Errorf("body = %v", body)
+	}
+	if pts, _ := body["points"].([]any); len(pts) != 1 || pts[0].(map[string]any)["time"] != float64(1797604200) {
+		t.Errorf("points = %v, want one point at the window's start, in Unix seconds", body["points"])
+	}
+}

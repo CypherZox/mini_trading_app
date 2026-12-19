@@ -18,6 +18,7 @@ const (
 type Handler interface {
 	CreateGuest(w http.ResponseWriter, r *http.Request)
 	Refresh(w http.ResponseWriter, r *http.Request)
+	Logout(w http.ResponseWriter, r *http.Request)
 }
 
 type handler struct {
@@ -62,4 +63,20 @@ func (h *handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		h.log.Error("refresh failed", zap.Error(err))
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", msgInternal)
 	}
+}
+
+// Logout always answers 204 for a well-formed request, so the response never says whether the
+// token existed (FR-041).
+func (h *handler) Logout(w http.ResponseWriter, r *http.Request) {
+	var req refreshTokenRequest
+	if err := decodeJSON(w, r, &req); err != nil || req.RefreshToken == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid_request", msgInvalidRequest)
+		return
+	}
+	if err := h.svc.Logout(r.Context(), req.RefreshToken); err != nil {
+		h.log.Error("logout failed", zap.Error(err))
+		httpx.WriteError(w, http.StatusInternalServerError, "internal", msgInternal)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

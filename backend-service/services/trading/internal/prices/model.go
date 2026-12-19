@@ -76,8 +76,50 @@ const (
 	RejectLimit
 )
 
-// Rejection is the upstream refusing one subscribe request's symbols.
+// Rejection is the upstream refusing one subscribe request's symbols on one channel group.
 type Rejection struct {
 	Symbols []string
 	Reason  RejectReason
+	Channel Channel // zero: prices, as before feature 006
+}
+
+// Channel is a channel group a client subscribes to (feature 006, data-model.md Channel).
+type Channel int
+
+const (
+	// ChannelPrices is trades and quotes upstream; the default when a client names none.
+	ChannelPrices Channel = iota
+	// ChannelBars is bars, updatedBars and dailyBars upstream.
+	ChannelBars
+)
+
+// String is the client spelling.
+func (c Channel) String() string {
+	if c == ChannelBars {
+		return "bars"
+	}
+	return "prices"
+}
+
+// BarKind is a candle's interval: one minute, or the trading day so far.
+type BarKind string
+
+const (
+	BarMinute BarKind = "minute"
+	BarDaily  BarKind = "daily"
+)
+
+// Bar is one candle as the provider built it (data-model.md Bar). Values are never changed.
+type Bar struct {
+	Symbol     string
+	Kind       BarKind
+	Time       time.Time // minute start, or New York midnight of the trading day
+	Open       float64
+	High       float64
+	Low        float64
+	Close      float64
+	Volume     int64
+	TradeCount int64
+	VWAP       float64
+	Revised    bool // a correction of a minute after late trades
 }

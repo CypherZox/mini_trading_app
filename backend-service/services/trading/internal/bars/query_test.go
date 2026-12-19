@@ -82,3 +82,24 @@ func TestParseQuery(t *testing.T) {
 		})
 	}
 }
+
+// Feature 006 FR-040, research R9: 1Min is accepted for explicit windows only.
+func TestParseQuery_OneMinute(t *testing.T) {
+	now := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	from, to := now.Add(-10*time.Minute), now
+	q := url.Values{"resolution": {"1Min"}, "from": {strconv.FormatInt(from.Unix(), 10)}, "to": {strconv.FormatInt(to.Unix(), 10)}}
+	got, err := bars.ParseQuery("aapl", q, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Symbol != "AAPL" || got.Resolution != bars.Res1Min || got.Period != "" || !got.From.Equal(from) || !got.To.Equal(to) {
+		t.Errorf("got %+v, want AAPL 1Min from %s to %s", got, from, to)
+	}
+
+	if _, err := bars.ParseQuery("AAPL", url.Values{"period": {"1D"}, "resolution": {"1Min"}}, now); !errors.Is(err, bars.ErrInvalidQuery) {
+		t.Errorf("period with 1Min: err = %v, want ErrInvalidQuery", err)
+	}
+	if bars.Res1Min.Duration() != time.Minute {
+		t.Errorf("1Min duration = %v, want 1m", bars.Res1Min.Duration())
+	}
+}

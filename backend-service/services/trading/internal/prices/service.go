@@ -15,9 +15,18 @@ import (
 // unavailableAfter is how many completed backfill runs a symbol may go without a price (FR-018).
 const unavailableAfter = 5
 
-// maxUpstreamSymbols is Alpaca's 30 subscriptions ÷ 2 channels (trades and quotes), shared by
-// every client (research R2).
-const maxUpstreamSymbols = 15
+// maxUpstreamSubscriptions is Alpaca's limit, counted per symbol per channel and shared by
+// every client (feature 006 research R2).
+const maxUpstreamSubscriptions = 30
+
+// cost is how many upstream subscriptions one symbol takes on a channel group: trades and
+// quotes for prices; bars, updatedBars and dailyBars for bars.
+func cost(ch Channel) int {
+	if ch == ChannelBars {
+		return 3
+	}
+	return 2
+}
 
 // Service holds the price of every subscribed symbol and decides what clients receive.
 // All methods are safe for concurrent use.
@@ -26,11 +35,18 @@ type Service interface {
 	// returns the symbols refused because the upstream limit is reached.
 	Subscribe(clientID uint64, symbols []string) (refused []string)
 	Unsubscribe(clientID uint64, symbols []string)
-	// Drop unsubscribes everything a client holds (it disconnected).
+	// SubscribeBars adds symbols' candles for a client and returns the symbols refused
+	// because the upstream limit is reached. No snapshot is sent.
+	SubscribeBars(clientID uint64, symbols []string) (refused []string)
+	// UnsubscribeBars removes candle symbols; ones the client doesn't hold are ignored.
+	UnsubscribeBars(clientID uint64, symbols []string)
+	// Drop unsubscribes everything a client holds, on both channels (it disconnected).
 	Drop(clientID uint64)
 	// Apply and ApplyQuote take a trade or quote from the stream or the backfill.
 	Apply(t Trade)
 	ApplyQuote(q QuoteTick)
+	// ApplyBar takes a candle from the stream (feature 006).
+	ApplyBar(b Bar)
 	// Backfill fills missing prices and previous closes with one snapshots call.
 	Backfill(ctx context.Context)
 	// Reject handles symbols the upstream refused.
@@ -46,10 +62,13 @@ type Stats struct {
 	Trades          int
 	Quotes          int
 	Dropped         int
+	Bars            int // candles applied
 	BackfillCalls   int
 	BackfillSymbols int
 	Unavailable     int // symbols unavailable now
-	UpstreamSymbols int // symbols subscribed upstream now
+	UpstreamSymbols int // symbols subscribed upstream on the prices group now
+	BarsSymbols     int // symbols subscribed upstream on the bars group now
+	Subscriptions   int // upstream subscriptions in use now, out of maxUpstreamSubscriptions
 }
 
 // priceState is one subscribed symbol (data-model.md PriceState).
@@ -68,6 +87,15 @@ type priceState struct {
 	refs             int
 }
 
+// barState is one symbol subscribed on the bars group (data-model.md barState).
+type barState struct {
+	refs        int
+	confirmed   bool      // a candle arrived, or a snapshots response included the symbol (R6)
+	attempts    int       // completed backfill runs without it while unconfirmed
+	unavailable bool      // kept equal to the symbol's priceState.unavailable when both exist
+	lastDaily   time.Time // the latest daily candle's day seen (R4)
+}
+
 type service struct {
 	repo Repository
 	hub  Hub
@@ -75,21 +103,26 @@ type service struct {
 
 	// mu guards everything below. Calls into the hub and repository made under it only touch
 	// in-memory state (no I/O), so holding it keeps quotes published in order.
-	mu      sync.Mutex
-	symbols map[string]*priceState
-	clients map[uint64]map[string]bool
-	status  Status
-	stats   Stats
+	mu         sync.Mutex
+	symbols    map[string]*priceState
+	clients    map[uint64]map[string]bool
+	bars       map[string]*barState
+	barClients map[uint64]map[string]bool
+	used       int // upstream subscriptions held: Σ cost over symbols and bars
+	status     Status
+	stats      Stats
 }
 
 func NewService(repo Repository, hub Hub, log *zap.Logger) Service {
 	return &service{
-		repo:    repo,
-		hub:     hub,
-		log:     log,
-		symbols: map[string]*priceState{},
-		clients: map[uint64]map[string]bool{},
-		status:  StatusLive,
+		repo:       repo,
+		hub:        hub,
+		log:        log,
+		symbols:    map[string]*priceState{},
+		clients:    map[uint64]map[string]bool{},
+		bars:       map[string]*barState{},
+		barClients: map[uint64]map[string]bool{},
+		status:     StatusLive,
 	}
 }
 
@@ -101,13 +134,13 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 		held = map[string]bool{}
 		s.clients[clientID] = held
 	}
-	var added, newUpstream, refused []string
+	var added, newUpstream, refused, barsAgain []string
 	snapshot := []Quote{}
 	for _, sym := range symbols {
 		st := s.symbols[sym]
 		if !held[sym] {
 			if st == nil {
-				if len(s.symbols) >= maxUpstreamSymbols {
+				if !s.charge(ChannelPrices) {
 					refused = append(refused, sym)
 					continue
 				}
@@ -125,6 +158,10 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 			st.unavailable, st.attempts = false, 0
 			newUpstream = append(newUpstream, sym)
 		}
+		if b := s.bars[sym]; b != nil && b.unavailable { // unavailable is per symbol (R6)
+			b.unavailable, b.attempts = false, 0
+			barsAgain = append(barsAgain, sym)
+		}
 		if st.hasPrice {
 			snapshot = append(snapshot, st.quote(sym))
 		}
@@ -132,11 +169,103 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 	if len(newUpstream) > 0 {
 		s.repo.Want(newUpstream)
 	}
+	if len(barsAgain) > 0 {
+		s.repo.WantBars(barsAgain)
+	}
 	if len(added) > 0 {
 		s.hub.Track(clientID, added)
 	}
 	s.hub.Snapshot(clientID, snapshot)
 	return refused
+}
+
+// charge takes ch's cost from the room left, and reports false when it doesn't fit.
+func (s *service) charge(ch Channel) bool {
+	if s.used+cost(ch) > maxUpstreamSubscriptions {
+		return false
+	}
+	s.used += cost(ch)
+	return true
+}
+
+func (s *service) SubscribeBars(clientID uint64, symbols []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := s.barClients[clientID]
+	if held == nil {
+		held = map[string]bool{}
+		s.barClients[clientID] = held
+	}
+	var added, newUpstream, refused, pricesAgain []string
+	for _, sym := range symbols {
+		st := s.bars[sym]
+		if !held[sym] {
+			if st == nil {
+				if !s.charge(ChannelBars) {
+					refused = append(refused, sym)
+					continue
+				}
+				st = &barState{}
+				s.bars[sym] = st
+				newUpstream = append(newUpstream, sym)
+			}
+			st.refs++
+			held[sym] = true
+			added = append(added, sym)
+		}
+		if st.unavailable {
+			// R6: a new subscription on either channel starts checking again.
+			st.unavailable, st.attempts = false, 0
+			newUpstream = append(newUpstream, sym)
+		}
+		if p := s.symbols[sym]; p != nil && p.unavailable {
+			p.unavailable, p.attempts = false, 0
+			pricesAgain = append(pricesAgain, sym)
+		}
+	}
+	if len(pricesAgain) > 0 {
+		s.repo.Want(pricesAgain)
+	}
+	if len(newUpstream) > 0 {
+		s.repo.WantBars(newUpstream)
+	}
+	if len(added) > 0 {
+		s.hub.TrackBars(clientID, added)
+	}
+	return refused
+}
+
+func (s *service) UnsubscribeBars(clientID uint64, symbols []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsubscribeBars(clientID, symbols)
+}
+
+// unsubscribeBars removes candle symbols the client holds; the last holder releases the cost
+// and unwants the symbol upstream.
+func (s *service) unsubscribeBars(clientID uint64, symbols []string) {
+	held := s.barClients[clientID]
+	var removed, gone []string
+	for _, sym := range symbols {
+		if !held[sym] {
+			continue
+		}
+		delete(held, sym)
+		removed = append(removed, sym)
+		if st := s.bars[sym]; st != nil {
+			if st.refs--; st.refs == 0 {
+				delete(s.bars, sym)
+				s.used -= cost(ChannelBars)
+				gone = append(gone, sym)
+			}
+		}
+	}
+	if len(removed) > 0 {
+		s.hub.UntrackBars(clientID, removed)
+	}
+	if len(gone) > 0 {
+		s.repo.UnwantBars(gone)
+	}
 }
 
 func (s *service) Unsubscribe(clientID uint64, symbols []string) {
@@ -150,6 +279,8 @@ func (s *service) Drop(clientID uint64) {
 	defer s.mu.Unlock()
 	s.unsubscribe(clientID, slices.Sorted(maps.Keys(s.clients[clientID])))
 	delete(s.clients, clientID)
+	s.unsubscribeBars(clientID, slices.Sorted(maps.Keys(s.barClients[clientID])))
+	delete(s.barClients, clientID)
 }
 
 // unsubscribe removes symbols the client holds; a symbol's last subscriber unwants it upstream.
@@ -165,6 +296,7 @@ func (s *service) unsubscribe(clientID uint64, symbols []string) {
 		if st := s.symbols[sym]; st != nil {
 			if st.refs--; st.refs == 0 {
 				delete(s.symbols, sym)
+				s.used -= cost(ChannelPrices)
 				gone = append(gone, sym)
 			}
 		}
@@ -191,6 +323,26 @@ func (s *service) ApplyQuote(q QuoteTick) {
 	s.applyQuote(q)
 }
 
+// ApplyBar publishes a candle to the symbol's candle subscribers (feature 006 research R4).
+func (s *service) ApplyBar(b Bar) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.bars[b.Symbol]
+	if st == nil {
+		return
+	}
+	s.markAvailable(b.Symbol)
+	if b.Kind == BarDaily {
+		if b.Time.Before(st.lastDaily) { // an earlier day than one already seen
+			s.stats.Dropped++
+			return
+		}
+		st.lastDaily = b.Time
+	}
+	s.stats.Bars++
+	s.stats.Dropped += s.hub.PublishBar(b)
+}
+
 // applyTrade is research R6's trade rule. It reports whether a quote was published.
 func (s *service) applyTrade(t Trade) bool {
 	st := s.symbols[t.Symbol]
@@ -202,7 +354,7 @@ func (s *service) applyTrade(t Trade) bool {
 		return false
 	}
 	st.price, st.basis, st.source, st.asOf, st.hasPrice = t.Price, BasisTrade, t.Source, t.Time, true
-	st.unavailable = false
+	s.markAvailable(t.Symbol)
 	s.hub.Publish(st.quote(t.Symbol))
 	return true
 }
@@ -221,7 +373,7 @@ func (s *service) applyQuote(q QuoteTick) bool {
 	st.bid, st.ask, st.quoteAsOf = side(q.Bid), side(q.Ask), q.Time
 	if mid, ok := midpoint(q.Bid, q.Ask); ok && st.basis != BasisTrade && (!st.hasPrice || !q.Time.Before(st.asOf)) {
 		st.price, st.basis, st.source, st.asOf, st.hasPrice = mid, BasisQuote, q.Source, q.Time, true
-		st.unavailable = false
+		s.markAvailable(q.Symbol)
 	}
 	if !st.hasPrice {
 		return false
@@ -232,17 +384,22 @@ func (s *service) applyQuote(q QuoteTick) bool {
 
 func (s *service) Backfill(ctx context.Context) {
 	s.mu.Lock()
-	var missing []string
+	ask := map[string]bool{}
 	for sym, st := range s.symbols {
 		if !st.unavailable && (!st.hasPrice || !st.prevCloseFetched) {
-			missing = append(missing, sym)
+			ask[sym] = true
+		}
+	}
+	for sym, b := range s.bars { // feature 006 R6: candle symbols not yet known to exist
+		if !b.unavailable && !b.confirmed {
+			ask[sym] = true
 		}
 	}
 	s.mu.Unlock()
-	if len(missing) == 0 {
+	if len(ask) == 0 {
 		return // SC-003: nothing to fill, no call
 	}
-	slices.Sort(missing)
+	missing := slices.Sorted(maps.Keys(ask))
 
 	// The call runs without the lock, so the stream keeps flowing meanwhile.
 	res, err := s.repo.Snapshots(ctx, missing)
@@ -258,18 +415,26 @@ func (s *service) Backfill(ctx context.Context) {
 	}
 	var marked []string
 	for _, sym := range missing {
-		st := s.symbols[sym]
-		if st == nil {
-			continue // unsubscribed during the call
+		snap, present := res[sym]
+		if st := s.symbols[sym]; st != nil { // nil: unsubscribed during the call
+			if present {
+				s.applySnapshot(sym, st, snap)
+			}
+			st.prevCloseFetched = true
+			if !st.hasPrice && !st.unavailable {
+				if st.attempts++; st.attempts >= unavailableAfter && s.markUnavailable(sym) {
+					marked = append(marked, sym)
+				}
+			}
 		}
-		if snap, ok := res[sym]; ok {
-			s.applySnapshot(sym, st, snap)
-		}
-		st.prevCloseFetched = true
-		if !st.hasPrice && !st.unavailable {
-			if st.attempts++; st.attempts >= unavailableAfter {
-				st.unavailable = true
-				marked = append(marked, sym)
+		if b := s.bars[sym]; b != nil && !b.confirmed && !b.unavailable {
+			switch {
+			case present:
+				b.confirmed = true
+			default:
+				if b.attempts++; b.attempts >= unavailableAfter && s.markUnavailable(sym) {
+					marked = append(marked, sym)
+				}
 			}
 		}
 	}
@@ -302,18 +467,44 @@ func (s *service) Reject(r Rejection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Reason == RejectLimit {
-		s.rejectLimit(r.Symbols)
+		if r.Channel == ChannelBars {
+			s.rejectBarsLimit(r.Symbols)
+		} else {
+			s.rejectLimit(r.Symbols)
+		}
 		return
 	}
 	var marked []string
 	for _, sym := range r.Symbols {
-		if st := s.symbols[sym]; st != nil && !st.unavailable {
-			st.unavailable = true
+		if s.markUnavailable(sym) {
 			marked = append(marked, sym)
 		}
 	}
 	if len(marked) > 0 {
 		s.hub.Unavailable(marked)
+	}
+}
+
+// markUnavailable marks sym unavailable on both channels (research R6) and reports whether it
+// was available on either, so its subscribers are told once.
+func (s *service) markUnavailable(sym string) bool {
+	changed := false
+	if p := s.symbols[sym]; p != nil && !p.unavailable {
+		p.unavailable, changed = true, true
+	}
+	if b := s.bars[sym]; b != nil && !b.unavailable {
+		b.unavailable, changed = true, true
+	}
+	return changed
+}
+
+// markAvailable is data arriving for sym: it exists, on both channels.
+func (s *service) markAvailable(sym string) {
+	if p := s.symbols[sym]; p != nil {
+		p.unavailable = false
+	}
+	if b := s.bars[sym]; b != nil {
+		b.unavailable, b.confirmed = false, true
 	}
 }
 
@@ -327,6 +518,7 @@ func (s *service) rejectLimit(symbols []string) {
 			continue
 		}
 		delete(s.symbols, sym)
+		s.used -= cost(ChannelPrices)
 		gone = append(gone, sym)
 		for id, held := range s.clients {
 			if held[sym] {
@@ -341,6 +533,33 @@ func (s *service) rejectLimit(symbols []string) {
 	}
 	if len(gone) > 0 {
 		s.repo.Unwant(gone) // already dropped by the stream; keeps both sides in step
+	}
+}
+
+// rejectBarsLimit is rejectLimit for the bars group: the symbols' prices are untouched.
+func (s *service) rejectBarsLimit(symbols []string) {
+	perClient := map[uint64][]string{}
+	var gone []string
+	for _, sym := range symbols {
+		if s.bars[sym] == nil {
+			continue
+		}
+		delete(s.bars, sym)
+		s.used -= cost(ChannelBars)
+		gone = append(gone, sym)
+		for id, held := range s.barClients {
+			if held[sym] {
+				delete(held, sym)
+				perClient[id] = append(perClient[id], sym)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(perClient)) {
+		s.hub.UntrackBars(id, perClient[id])
+		s.hub.SendChannelError(id, codeSymbolLimit, perClient[id], ChannelBars)
+	}
+	if len(gone) > 0 {
+		s.repo.UnwantBars(gone)
 	}
 }
 
@@ -360,8 +579,17 @@ func (s *service) TakeStats() Stats {
 	out := s.stats
 	s.stats = Stats{}
 	out.UpstreamSymbols = len(s.symbols)
-	for _, st := range s.symbols {
+	out.BarsSymbols = len(s.bars)
+	out.Subscriptions = s.used
+	for sym, st := range s.symbols {
 		if st.unavailable {
+			out.Unavailable++
+		} else if b := s.bars[sym]; b != nil && b.unavailable {
+			out.Unavailable++
+		}
+	}
+	for sym, b := range s.bars {
+		if b.unavailable && s.symbols[sym] == nil {
 			out.Unavailable++
 		}
 	}

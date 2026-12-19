@@ -24,6 +24,9 @@ type Service interface {
 	// ErrInvalidRefreshToken for an unknown or expired token, and ErrRefreshTokenReused for
 	// one that was already used or revoked.
 	Refresh(ctx context.Context, refreshToken string) (TokenPair, error)
+	// Logout ends the session the refresh token belongs to. It returns nil whether or not the
+	// token was known, valid or already revoked (FR-041); only a database failure is an error.
+	Logout(ctx context.Context, refreshToken string) error
 }
 
 type service struct {
@@ -156,6 +159,30 @@ func (s *service) Refresh(ctx context.Context, refreshToken string) (TokenPair, 
 		RefreshToken:          next,
 		RefreshTokenExpiresAt: nextExpiresAt,
 	}, nil
+}
+
+func (s *service) Logout(ctx context.Context, refreshToken string) error {
+	now := time.Now()
+	var (
+		found    bool
+		familyID string
+	)
+	err := s.repo.InTx(ctx, func(tx Tx) error {
+		rt, ok, err := tx.FindRefreshTokenForUpdate(ctx, hashToken(refreshToken))
+		if err != nil || !ok {
+			return err
+		}
+		// Expired, used or revoked tokens are revoked too: harmless, and the answer stays the same.
+		found, familyID = true, rt.FamilyID
+		return tx.RevokeFamily(ctx, rt.FamilyID, now)
+	})
+	if err != nil {
+		return fmt.Errorf("logout: %w", err)
+	}
+	if found {
+		s.log.Info("signed out", zap.String("family_id", familyID))
+	}
+	return nil
 }
 
 // newRefreshToken returns a random opaque token and the SHA-256 hash that is stored instead of it.

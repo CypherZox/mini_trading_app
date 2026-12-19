@@ -13,12 +13,21 @@ import (
 // upstreamConsumer runs the Alpaca stream and maps what it reads to service calls. It is the
 // stream's handler: OnTrade and OnQuote run on the read loop and only update memory.
 type upstreamConsumer struct {
-	stream alpaca.Stream
-	svc    Service
+	stream  alpaca.Stream
+	svc     Service
+	newYork *time.Location // daily candles are keyed by New York midnight (feature 006 R3)
 }
 
+// The stream sends bars only to a handler that is an alpaca.BarHandler.
+var _ alpaca.BarHandler = (*upstreamConsumer)(nil)
+
 func NewUpstreamConsumer(stream alpaca.Stream, svc Service) consumer.Consumer {
-	return &upstreamConsumer{stream: stream, svc: svc}
+	// The binary embeds time/tzdata, so this only fails in a broken build.
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic("prices: America/New_York time zone missing: " + err.Error())
+	}
+	return &upstreamConsumer{stream: stream, svc: svc, newYork: loc}
 }
 
 func (c *upstreamConsumer) Name() string { return "prices-upstream" }
@@ -46,6 +55,31 @@ func (c *upstreamConsumer) OnState(s alpaca.StreamState) {
 
 func (c *upstreamConsumer) OnRejected(symbols []string, reason alpaca.RejectReason) {
 	r := Rejection{Symbols: symbols, Reason: RejectInvalid}
+	if reason == alpaca.RejectLimit {
+		r.Reason = RejectLimit
+	}
+	c.svc.Reject(r)
+}
+
+// OnBar maps a stream bar to a candle, values unchanged (FR-025). A daily bar's time becomes
+// the start of its New York day, the history endpoint's 1Day key (R3).
+func (c *upstreamConsumer) OnBar(symbol string, kind alpaca.BarKind, b alpaca.Bar) {
+	bar := Bar{
+		Symbol: symbol, Kind: BarMinute, Time: b.T,
+		Open: b.O, High: b.H, Low: b.L, Close: b.C,
+		Volume: int64(b.V), TradeCount: b.N, VWAP: b.VW,
+		Revised: kind == alpaca.BarUpdated,
+	}
+	if kind == alpaca.BarDaily {
+		y, m, d := b.T.In(c.newYork).Date()
+		bar.Kind, bar.Time = BarDaily, time.Date(y, m, d, 0, 0, 0, 0, c.newYork).UTC()
+	}
+	c.svc.ApplyBar(bar)
+}
+
+// OnBarsRejected is Alpaca refusing symbols' candles; their prices are not affected.
+func (c *upstreamConsumer) OnBarsRejected(symbols []string, reason alpaca.RejectReason) {
+	r := Rejection{Symbols: symbols, Reason: RejectInvalid, Channel: ChannelBars}
 	if reason == alpaca.RejectLimit {
 		r.Reason = RejectLimit
 	}
@@ -115,6 +149,9 @@ func (c *statsConsumer) Run(ctx context.Context) error {
 				zap.Int("backfill_symbols", st.BackfillSymbols),
 				zap.Int("unavailable", st.Unavailable),
 				zap.Int("upstream_symbols", st.UpstreamSymbols),
+				zap.Int("bars", st.Bars),
+				zap.Int("bars_symbols", st.BarsSymbols),
+				zap.Int("subscriptions", st.Subscriptions),
 				zap.Int("clients", c.hub.Count()),
 			)
 		}

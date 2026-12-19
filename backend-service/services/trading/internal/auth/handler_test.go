@@ -231,3 +231,69 @@ func TestRefreshReusedTokenIs401(t *testing.T) {
 	}
 	assertNoStore(t, w)
 }
+
+// FR-040, FR-041: logout answers 204 with no body whether or not the token was found; the
+// service decides, and the handler can't tell the difference.
+func TestLogoutIs204(t *testing.T) {
+	mux, svc := newServer(t, generous())
+	svc.EXPECT().Logout(gomock.Any(), clientRefresh).Return(nil)
+
+	w := post(mux, "/v1/auth/logout", `{"refreshToken":"`+clientRefresh+`"}`)
+
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", w.Code)
+	}
+	if w.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", w.Body.String())
+	}
+	assertNoStore(t, w)
+}
+
+func TestLogoutRejectsInvalidBodies(t *testing.T) {
+	bodies := map[string]string{
+		"empty":            ``,
+		"missing token":    `{}`,
+		"empty token":      `{"refreshToken":""}`,
+		"unknown field":    `{"refreshToken":"` + clientRefresh + `","userId":"x"}`,
+		"malformed":        `{"refreshToken":`,
+		"trailing content": `{"refreshToken":"` + clientRefresh + `"} {}`,
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			mux, _ := newServer(t, generous()) // the mock fails the test if Logout is called
+			w := post(mux, "/v1/auth/logout", body)
+			if w.Code != http.StatusBadRequest || errorCode(t, w) != "invalid_request" {
+				t.Fatalf("got %d %q, want 400 invalid_request", w.Code, errorCode(t, w))
+			}
+			assertNoStore(t, w)
+		})
+	}
+}
+
+func TestLogoutServiceErrorIsInternal(t *testing.T) {
+	mux, svc := newServer(t, generous())
+	svc.EXPECT().Logout(gomock.Any(), clientRefresh).Return(errors.New("logout: connection reset"))
+
+	w := post(mux, "/v1/auth/logout", `{"refreshToken":"`+clientRefresh+`"}`)
+
+	if w.Code != http.StatusInternalServerError || errorCode(t, w) != "internal" {
+		t.Fatalf("got %d %q, want 500 internal", w.Code, errorCode(t, w))
+	}
+	assertNoStore(t, w)
+}
+
+// FR-053: logout spends the refresh budget, so a loop can't alternate the two to double it.
+func TestLogoutSharesRefreshRateLimit(t *testing.T) {
+	mux, svc := newServer(t, auth.Limiters{Guest: limiter(1000), Refresh: limiter(1)})
+	svc.EXPECT().Refresh(gomock.Any(), gomock.Any()).Return(samplePair, nil).Times(1)
+	body := `{"refreshToken":"` + clientRefresh + `"}`
+
+	if w := post(mux, "/v1/auth/refresh", body); w.Code != http.StatusOK {
+		t.Fatalf("refresh: %d", w.Code)
+	}
+	w := post(mux, "/v1/auth/logout", body)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("logout after refresh: %d, want 429 (shared budget)", w.Code)
+	}
+	assertNoStore(t, w)
+}

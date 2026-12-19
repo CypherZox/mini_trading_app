@@ -1,12 +1,18 @@
 package prices
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Client → server.
 type clientMessage struct {
 	Type    string   `json:"type"`
 	Token   string   `json:"token"`
 	Symbols []string `json:"symbols"`
+	// Channels is kept raw so a value that isn't a list of strings is a bad_request rather
+	// than a decoding failure of the whole message (feature 006 research R8). Absent: prices.
+	Channels json.RawMessage `json:"channels"`
 }
 
 // Server → client. One struct per message type, so each carries exactly the contract's fields.
@@ -35,6 +41,39 @@ type errorMessage struct {
 	Code    string   `json:"code"`
 	Message string   `json:"message"`
 	Symbols []string `json:"symbols,omitempty"`
+	Channel string   `json:"channel,omitempty"` // "bars" on a bars symbol_limit; absent otherwise
+}
+
+type barsMessage struct {
+	Type string   `json:"type"` // "bars"
+	Data []barDTO `json:"data"`
+}
+
+// barDTO is the contract's Bar. Times are Unix seconds, like the history endpoint's points.
+type barDTO struct {
+	Symbol     string  `json:"symbol"`
+	Kind       BarKind `json:"kind"`
+	Time       int64   `json:"time"`
+	Open       float64 `json:"open"`
+	High       float64 `json:"high"`
+	Low        float64 `json:"low"`
+	Close      float64 `json:"close"`
+	Volume     int64   `json:"volume"`
+	TradeCount int64   `json:"tradeCount"`
+	VWAP       float64 `json:"vwap"`
+	Revised    bool    `json:"revised"`
+}
+
+func toBarDTOs(bars []Bar) []barDTO {
+	out := make([]barDTO, 0, len(bars))
+	for _, b := range bars {
+		out = append(out, barDTO{
+			Symbol: b.Symbol, Kind: b.Kind, Time: b.Time.Unix(),
+			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close,
+			Volume: b.Volume, TradeCount: b.TradeCount, VWAP: b.VWAP, Revised: b.Revised,
+		})
+	}
+	return out
 }
 
 type quoteDTO struct {

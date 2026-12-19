@@ -337,3 +337,92 @@ func TestRefreshReuseReturnsRevokeError(t *testing.T) {
 		}
 	})
 }
+
+// FR-040: logout revokes the session the token belongs to, in one transaction.
+func TestLogoutRevokesKnownTokenFamily(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newService(t)
+		gomock.InOrder(
+			d.tx.EXPECT().FindRefreshTokenForUpdate(gomock.Any(), hashOf(oldRefresh)).Return(storedToken(nil), true, nil),
+			d.tx.EXPECT().RevokeFamily(gomock.Any(), familyID, time.Now()).Return(nil),
+		)
+
+		if err := d.svc.Logout(context.Background(), oldRefresh); err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if len(*d.callbackErrs) != 1 || (*d.callbackErrs)[0] != nil {
+			t.Fatalf("callback returned %v; want one committed transaction", *d.callbackErrs)
+		}
+	})
+}
+
+// FR-041: an unknown token is not an error, and nothing is revoked (the mock fails on any
+// RevokeFamily call).
+func TestLogoutUnknownTokenIsNotAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newService(t)
+		d.tx.EXPECT().FindRefreshTokenForUpdate(gomock.Any(), hashOf(oldRefresh)).Return(auth.RefreshToken{}, false, nil)
+
+		if err := d.svc.Logout(context.Background(), oldRefresh); err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+	})
+}
+
+// FR-041: an expired, used or already revoked token still revokes its family (harmless) and
+// gets the same answer.
+func TestLogoutStaleTokenStillRevokes(t *testing.T) {
+	cases := map[string]struct {
+		edit   func(*auth.RefreshToken)
+		expire bool
+	}{
+		"expired": {expire: true},
+		"used":    {edit: func(rt *auth.RefreshToken) { at := time.Now().Add(-time.Minute); rt.UsedAt = &at }},
+		"revoked": {edit: func(rt *auth.RefreshToken) { at := time.Now().Add(-time.Minute); rt.RevokedAt = &at }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newService(t)
+				rt := storedToken(tc.edit)
+				if tc.expire {
+					time.Sleep(2 * time.Hour)
+				}
+				gomock.InOrder(
+					d.tx.EXPECT().FindRefreshTokenForUpdate(gomock.Any(), hashOf(oldRefresh)).Return(rt, true, nil),
+					d.tx.EXPECT().RevokeFamily(gomock.Any(), familyID, time.Now()).Return(nil),
+				)
+
+				if err := d.svc.Logout(context.Background(), oldRefresh); err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+			})
+		})
+	}
+}
+
+// A database failure is returned, so the handler answers 500 rather than a false 204.
+func TestLogoutReturnsDatabaseError(t *testing.T) {
+	dbErr := errors.New("connection reset")
+	cases := map[string]func(d serviceDeps){
+		"find": func(d serviceDeps) {
+			d.tx.EXPECT().FindRefreshTokenForUpdate(gomock.Any(), gomock.Any()).Return(auth.RefreshToken{}, false, dbErr)
+		},
+		"revoke": func(d serviceDeps) {
+			d.tx.EXPECT().FindRefreshTokenForUpdate(gomock.Any(), gomock.Any()).Return(storedToken(nil), true, nil)
+			d.tx.EXPECT().RevokeFamily(gomock.Any(), gomock.Any(), gomock.Any()).Return(dbErr)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newService(t)
+				setup(d)
+
+				if err := d.svc.Logout(context.Background(), oldRefresh); !errors.Is(err, dbErr) {
+					t.Fatalf("err = %v, want the database error", err)
+				}
+			})
+		})
+	}
+}

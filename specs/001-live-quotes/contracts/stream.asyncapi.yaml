@@ -1,9 +1,11 @@
 asyncapi: 3.0.0
 info:
   title: Sarwa mini trading — live quotes
-  version: 0.1.0
+  version: 0.2.0
   description: >
-    Live US stock prices over one WebSocket per app session (feature 001).
+    Live US stock prices (feature 001) and live candles (feature 006) over one WebSocket per app
+    session. A client chooses per symbol and per subscribe which channels it wants: prices (the
+    default) and/or bars.
     The first client message must be `auth` within 5 seconds. Text frames only; each frame is one JSON
     object. Client messages are at most 4096 bytes. Rules: specs/001-live-quotes/spec.md and research.md.
 
@@ -26,6 +28,7 @@ channels:
       ready: { $ref: '#/components/messages/ready' }
       snapshot: { $ref: '#/components/messages/snapshot' }
       quotes: { $ref: '#/components/messages/quotes' }
+      bars: { $ref: '#/components/messages/bars' }
       status: { $ref: '#/components/messages/status' }
       unavailable: { $ref: '#/components/messages/unavailable' }
       error: { $ref: '#/components/messages/error' }
@@ -40,12 +43,15 @@ operations:
     messages: [{ $ref: '#/channels/stream/messages/auth' }]
   sendSubscribe:
     action: receive
-    summary: Client subscribes to up to 30 symbols. Answered by a snapshot.
+    summary: >
+      Client subscribes to up to 30 symbols on one or both channels (default prices). A subscribe
+      that includes prices is answered by a snapshot; a bars-only subscribe gets no reply unless
+      something is refused.
     channel: { $ref: '#/channels/stream' }
     messages: [{ $ref: '#/channels/stream/messages/subscribe' }]
   sendUnsubscribe:
     action: receive
-    summary: Client unsubscribes. Unknown symbols are ignored. No reply.
+    summary: Client unsubscribes from the given channels (default prices). Unknown symbols are ignored. No reply.
     channel: { $ref: '#/channels/stream' }
     messages: [{ $ref: '#/channels/stream/messages/unsubscribe' }]
   receiveReady:
@@ -63,6 +69,15 @@ operations:
     summary: At most one batch per 100 ms; latest quote per symbol only.
     channel: { $ref: '#/channels/stream' }
     messages: [{ $ref: '#/channels/stream/messages/quotes' }]
+  receiveBars:
+    action: send
+    summary: >
+      Candles for symbols subscribed on the bars channel, in the same 100 ms batch, written before
+      quotes. Never dropped for slow clients: every distinct minute is delivered, each in its latest
+      version (a revised candle replaces an unsent earlier version of the same minute). Up to 120
+      pending minutes per symbol are kept for a client; a client that far behind is closed as slow.
+    channel: { $ref: '#/channels/stream' }
+    messages: [{ $ref: '#/channels/stream/messages/bars' }]
   receiveStatus:
     action: send
     summary: >
@@ -71,13 +86,19 @@ operations:
     messages: [{ $ref: '#/channels/stream/messages/status' }]
   receiveUnavailable:
     action: send
-    summary: Symbols that will not get a price; sent once per symbol until it is subscribed again.
+    summary: >
+      Symbols that will get no prices and no candles; sent once per symbol to each client tracking it
+      on any channel, until it is subscribed again.
     channel: { $ref: '#/channels/stream' }
     messages: [{ $ref: '#/channels/stream/messages/unavailable' }]
   receiveError:
     action: send
     summary: >
       unauthorized and token_expired are followed by a close (1008). Other codes leave the socket open.
+      symbol_limit means the server's 30 market-data subscriptions are in use: each symbol costs 2 on
+      the prices channel and 3 on the bars channel, counted once across all clients. A subscribe is
+      admitted symbol by symbol in message order; the symbols that don't fit are listed. Retry later or
+      release other subscriptions.
     channel: { $ref: '#/channels/stream' }
     messages: [{ $ref: '#/channels/stream/messages/error' }]
 
@@ -97,6 +118,7 @@ components:
       payload: { $ref: '#/components/schemas/SymbolsMessage' }
       examples:
         - payload: { type: subscribe, symbols: [AAPL, BRK.B] }
+        - payload: { type: subscribe, symbols: [AAPL], channels: [prices, bars] }
     unsubscribe:
       payload: { $ref: '#/components/schemas/SymbolsMessage' }
       examples:
@@ -117,6 +139,20 @@ components:
               - { symbol: AAPL, price: 337.56, basis: trade, bid: 321.54, ask: null, previousClose: 328.68, asOf: 1797629051366, sentAt: 1797680401002, source: api }
     quotes:
       payload: { $ref: '#/components/schemas/QuotesMessage' }
+    bars:
+      payload:
+        type: object
+        required: [type, data]
+        additionalProperties: false
+        properties:
+          type: { const: bars }
+          data: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Bar' } }
+      examples:
+        - payload:
+            type: bars
+            data:
+              - { symbol: AAPL, kind: minute, time: 1797604260, open: 337.1, high: 337.42, low: 337.05, close: 337.4, volume: 1843, tradeCount: 27, vwap: 337.21, revised: false }
+              - { symbol: AAPL, kind: daily, time: 1797570000, open: 331.9, high: 338.0, low: 330.12, close: 337.4, volume: 412337, tradeCount: 6120, vwap: 335.02, revised: false }
     status:
       payload:
         type: object
@@ -146,14 +182,24 @@ components:
         additionalProperties: false
         properties:
           type: { const: error }
-          code: { enum: [bad_request, invalid_symbol, symbol_limit, unauthorized, token_expired] }
+          code:
+            enum: [bad_request, invalid_symbol, symbol_limit, unauthorized, token_expired]
+            description: >
+              symbol_limit: the listed symbols didn't fit in the server's 30 subscriptions (prices
+              cost 2 per symbol, bars 3). The other symbols of the same subscribe were accepted.
           message: { type: string, description: For people; branch on code. }
           symbols:
             type: array
             items: { $ref: '#/components/schemas/Symbol' }
             description: Present on invalid_symbol and symbol_limit.
+          channel:
+            const: bars
+            description: >
+              Present only on a symbol_limit that refused candle subscriptions. Absent means the
+              prices channel. invalid_symbol never carries it.
       examples:
         - payload: { type: error, code: symbol_limit, message: Too many symbols are streaming right now. Try again later., symbols: [NFLX] }
+        - payload: { type: error, code: symbol_limit, message: Too many symbols are streaming right now. Try again later., symbols: [TSLA], channel: bars }
         - payload: { type: error, code: token_expired, message: Sign in again. }
 
   schemas:
@@ -168,6 +214,13 @@ components:
       properties:
         type: { enum: [subscribe, unsubscribe] }
         symbols: { type: array, minItems: 1, maxItems: 30, items: { type: string } }
+        channels:
+          type: array
+          minItems: 1
+          items: { enum: [prices, bars] }
+          description: >
+            Optional; absent means [prices]. An empty array or an unknown value is refused with
+            bad_request and nothing in the message is processed. Duplicates are ignored.
     QuotesMessage:
       type: object
       required: [type, data]
@@ -189,3 +242,35 @@ components:
         asOf: { type: integer, format: int64, description: Time of the trade or quote behind price, ms since epoch. }
         sentAt: { type: integer, format: int64, description: When the server sent it, ms since epoch. }
         source: { enum: [ws, api] }
+    Bar:
+      type: object
+      required: [symbol, kind, time, open, high, low, close, volume, tradeCount, vwap, revised]
+      additionalProperties: false
+      description: >
+        Built by the market data provider from every trade on the same feed as GET
+        /v1/instruments/{symbol}/bars, with the same split adjustment; never altered by the server.
+      properties:
+        symbol: { type: string }
+        kind:
+          enum: [minute, daily]
+          description: >
+            minute: sent right after each minute with trades ends, pre-market and after-hours
+            included. daily: today's running candle, about once a minute while the market is open.
+        time:
+          type: integer
+          format: int64
+          description: >
+            Unix seconds. Minute: the minute's start. Daily: the start of the trading day (New York
+            midnight), the same key as the history endpoint's 1Day bars.
+        open: { type: number }
+        high: { type: number }
+        low: { type: number }
+        close: { type: number }
+        volume: { type: integer, format: int64 }
+        tradeCount: { type: integer, format: int64 }
+        vwap: { type: number, description: Volume-weighted average price. }
+        revised:
+          type: boolean
+          description: >
+            true for a correction after late trades. It has the same symbol, kind and time as the
+            candle it replaces; the client replaces that candle, or adds it if absent.

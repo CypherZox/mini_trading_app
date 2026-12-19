@@ -144,20 +144,31 @@ func (s *session) handle(data []byte) bool {
 	}
 	switch m.Type {
 	case "subscribe", "unsubscribe":
+		prices, bars, chOK := parseChannels(m.Channels)
 		valid, invalid, ok := normalize(m.Symbols)
-		if !ok {
+		if !ok || !chOK {
 			s.h.hub.SendError(s.id, codeBadRequest, nil)
 			return true
 		}
 		if len(invalid) > 0 {
 			s.h.hub.SendError(s.id, codeInvalidSymbol, invalid)
 		}
-		if m.Type == "unsubscribe" {
-			if len(valid) > 0 {
-				s.h.svc.Unsubscribe(s.id, valid)
+		// Prices first, then bars (research R8), so a message's prices take room first.
+		if prices {
+			if m.Type == "unsubscribe" {
+				if len(valid) > 0 {
+					s.h.svc.Unsubscribe(s.id, valid)
+				}
+			} else if refused := s.h.svc.Subscribe(s.id, valid); len(refused) > 0 { // always answered by a snapshot
+				s.h.hub.SendError(s.id, codeSymbolLimit, refused)
 			}
-		} else if refused := s.h.svc.Subscribe(s.id, valid); len(refused) > 0 { // always answered by a snapshot
-			s.h.hub.SendError(s.id, codeSymbolLimit, refused)
+		}
+		if bars && len(valid) > 0 {
+			if m.Type == "unsubscribe" {
+				s.h.svc.UnsubscribeBars(s.id, valid)
+			} else if refused := s.h.svc.SubscribeBars(s.id, valid); len(refused) > 0 {
+				s.h.hub.SendChannelError(s.id, codeSymbolLimit, refused, ChannelBars)
+			}
 		}
 	default:
 		s.h.hub.SendError(s.id, codeBadRequest, nil)
@@ -195,6 +206,29 @@ func (s *session) auth(token string) bool {
 		s.h.hub.Ready(s.id)
 	}
 	return true
+}
+
+// parseChannels reads a subscribe or unsubscribe's channels: absent means prices only. ok is
+// false for anything but a non-empty list of "prices" and "bars"; repeats are ignored.
+func parseChannels(raw json.RawMessage) (prices, bars, ok bool) {
+	if len(raw) == 0 {
+		return true, false, true
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil || len(names) == 0 {
+		return false, false, false
+	}
+	for _, n := range names {
+		switch n {
+		case ChannelPrices.String():
+			prices = true
+		case ChannelBars.String():
+			bars = true
+		default:
+			return false, false, false
+		}
+	}
+	return prices, bars, true
 }
 
 // normalize checks a message's symbols: ok is false for none or too many. Valid symbols are

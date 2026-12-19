@@ -201,15 +201,15 @@ description: "Task list for feature 003: single guest user and token authenticat
 
 **Independent test**: the logout service and handler tests pass.
 
-- [ ] T037 [US5] Test first: add to `auth/service_test.go`:
+- [X] T037 [US5] Test first: add to `auth/service_test.go`:
   - a known token calls `RevokeFamily` for its family and returns `nil`
   - an unknown token returns `nil` with no `RevokeFamily` call
   - an expired or already revoked token still revokes (harmless) and returns `nil`
   - a database error is returned
 
   These tests must fail until T038.
-- [ ] T038 [US5] Implement `Logout` in `auth/service.go`, using `FindRefreshTokenForUpdate` and `RevokeFamily` in one transaction. Log `family_id` only when found. T037 must pass. Then run the check gate.
-- [ ] T039 [US5] Test first: add logout cases to `auth/handler_test.go`:
+- [X] T038 [US5] Implement `Logout` in `auth/service.go`, using `FindRefreshTokenForUpdate` and `RevokeFamily` in one transaction. Log `family_id` only when found. T037 must pass. Then run the check gate.
+- [X] T039 [US5] Test first: add logout cases to `auth/handler_test.go`:
   - `204` with an empty body, whether the service found the token or not
   - `no-store`
   - a missing `refreshToken` gives `400 invalid_request`
@@ -217,7 +217,7 @@ description: "Task list for feature 003: single guest user and token authenticat
   - logout shares `Limiters.Refresh` with refresh (burst 1: refresh, then logout, gives `429`)
 
   These tests must fail until T040.
-- [ ] T040 [US5] Add `Logout` to `auth/handler.go` and the route `POST /v1/auth/logout` → `Chain(Logout, noStore, l.Refresh.Limit)` to `auth/routes.go`. T039 must pass. Then run the check gate.
+- [X] T040 [US5] Add `Logout` to `auth/handler.go` and the route `POST /v1/auth/logout` → `Chain(Logout, noStore, l.Refresh.Limit)` to `auth/routes.go`. T039 must pass. Then run the check gate.
 
 ---
 
@@ -232,14 +232,14 @@ No tests (constitution IV: wiring); quickstart checks it.
 
 ## Phase 9: Polish and cross-cutting
 
-- [ ] T043 [P] Update `../specs/00-architecture.md`:
+- [X] T043 [P] Update `../specs/00-architecture.md`:
   - §5: a single user found or created by `POST /v1/auth/guest`; a 15-minute access token and a 30-day sliding refresh token with rotation, reuse detection and logout; the accepted risk; remove the 90-day lifetime and "each install gets its own"
   - §6: the guest, refresh and logout rows marked Built, with a link to `003-guest-auth/contracts/auth.openapi.yaml`; the error codes `unauthorized`, `invalid_request`, `invalid_refresh_token`, `refresh_token_reused`
   - §9: add `refresh_tokens`, and mark the model Built
   - §12: move the database URL and signing key to Built, and add `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `REFRESH_RATE_PER_MINUTE` and `REFRESH_RATE_BURST`
 
   Constitution workflow 3. Docs only, so no gate.
-- [ ] T044 Final check, from `backend-service/`: `make generate`, `gofmt -l .` (must print nothing), `make vet`, `make build`, `make test`, then `make test-db`. Then review against the constitution:
+- [X] T044 Final check, from `backend-service/`: `make generate`, `gofmt -l .` (must print nothing), `make vet`, `make build`, `make test`, then `make test-db`. Then review against the constitution:
   - `grep -rn 'zap\.' services/trading/internal/auth pkg/middleware pkg/postgres` shows no token, hash, header, body or key fields
   - `pkg/` imports nothing from `services/`
   - pgx and jwt types appear only in `auth/repository.go`, `auth/token.go`, `pkg/postgres` and tests

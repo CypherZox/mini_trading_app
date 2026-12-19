@@ -75,3 +75,14 @@ func TestRepository_WantUnwant(t *testing.T) {
 	repo.Want([]string{"AAPL"})
 	repo.Unwant([]string{"MSFT"})
 }
+
+// Feature 006, research R5: the bars group goes to the stream's bars methods, symbols as given.
+func TestRepository_WantBarsDrivesStreamBarsGroup(t *testing.T) {
+	repo, _, stream := newRepo(t)
+	gomock.InOrder(
+		stream.EXPECT().SubscribeBars([]string{"AAPL", "TSLA"}),
+		stream.EXPECT().UnsubscribeBars([]string{"TSLA"}),
+	)
+	repo.WantBars([]string{"AAPL", "TSLA"})
+	repo.UnwantBars([]string{"TSLA"})
+}

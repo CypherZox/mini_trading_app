@@ -72,22 +72,26 @@ consumer ─┘
 - **Run one replica for now.** Alpaca limits stream connections, and each replica would open its own. To scale out, move price ingestion into its own service that publishes to a broker, with replicas consuming from it.
 - Rate limits are counted per replica. More than one replica needs a shared store or limiting at the ingress.
 
-## 5. Guest authentication
+## 5. Guest authentication (Built)
 
-No token is bundled in the app. Each install gets its own at runtime.
+Feature 003 ([`003-guest-auth`](003-guest-auth/plan.md)). No token is bundled in the app; it gets its tokens at runtime.
 
-1. On first launch the app calls `POST /v1/auth/guest`. (Decided; the route returns `501` until Postgres is set up)
-2. The backend creates a user and returns a signed, expiring token. (Decided)
-3. The app sends `Authorization: Bearer <token>` on REST calls. (Decided)
-4. The token is stored with `expo-secure-store` on mobile. Web needs separate storage, as `expo-secure-store` doesn't support it. (Decided; web storage is open)
+1. **One user.** `POST /v1/auth/guest` finds the app's single user, or creates it on the first call. Concurrent first calls create only one: sign-in takes a database lock before looking.
+2. **Two tokens.** Each sign-in returns a pair:
+   - a **15-minute access token**, a signed JWT whose `sub` is the user ID;
+   - a **30-day refresh token**: opaque, random, and stored only as its SHA-256 hash.
+3. **Using them.** The app sends `Authorization: Bearer <access token>` on protected REST routes. The WebSocket sends the same token as its first message (§7.2). The verified token is the only source of the user's identity.
+4. **Rotation.** `POST /v1/auth/refresh` swaps a refresh token for a new pair in the same session, and the old refresh token stops working. Each refresh renews the 30 days, so an active app never has to sign in again.
+5. **Reuse detection.** A refresh token presented a second time may have been stolen. Every token from that sign-in (its *family*) is revoked, and the app must call `POST /v1/auth/guest` again.
+6. **Logout.** `POST /v1/auth/logout` revokes the refresh token's family. It always answers `204`, whether or not the token was known.
+7. **Storage.** The app keeps the tokens in `expo-secure-store` on mobile. Web needs separate storage, as `expo-secure-store` doesn't support it (open question).
 
-**Lifetime (Proposed):** 90 days. The app renews through `POST /v1/auth/refresh` once less than half remains. An expired token means a new guest with an empty watchlist.
-
-**What this doesn't do:** it identifies a user but doesn't prove the caller is our app, since anyone can request a token. Rate limiting slows abuse. Production would add app attestation or a real login.
+**Accepted risk.** With one user, anyone who can reach `POST /v1/auth/guest` receives tokens for that user. Sign-in identifies the user but doesn't prove the caller is our app. This is accepted for a single-user test app ([`003-guest-auth/research.md`](003-guest-auth/research.md) R1); rate limiting slows abuse. Production would add a real login and app attestation.
 
 ### Rate limiting (Built)
 
 - Applies to `POST /v1/auth/guest`, per client IP. Default: 10 per minute with a burst of 10.
+- `POST /v1/auth/refresh` and `POST /v1/auth/logout` share a separate per-IP budget (`REFRESH_RATE_PER_MINUTE`, default 30, and `REFRESH_RATE_BURST`, default 10), so a refresh loop can't block sign-in.
 - Over the limit returns `429` with `Retry-After` in seconds.
 - `X-Forwarded-For` is believed only when the peer is in `TRUSTED_PROXIES`. **This must be set when deploying behind a proxy**, or all clients share the proxy's limit.
 - IPv6 clients are grouped by `/64`.
@@ -98,8 +102,9 @@ No token is bundled in the app. Each install gets its own at runtime.
 | Method and path | Auth | Source | Status |
 |---|---|---|---|
 | `GET /healthz` | No | none | Built |
-| `POST /v1/auth/guest` | No, rate limited | Postgres | Decided |
-| `POST /v1/auth/refresh` | Yes | Postgres | Proposed |
+| `POST /v1/auth/guest` | No, rate limited | Postgres; contract: [`003-guest-auth/contracts/auth.openapi.yaml`](003-guest-auth/contracts/auth.openapi.yaml) | Built |
+| `POST /v1/auth/refresh` | Refresh token in the body, rate limited | Postgres | Built |
+| `POST /v1/auth/logout` | Refresh token in the body, rate limited (shares refresh's budget) | Postgres; always `204` | Built |
 | `GET /v1/instruments` | Yes | Postgres watchlist + Alpaca screener; contract: [`002-home-list/contracts/instruments.openapi.yaml`](002-home-list/contracts/instruments.openapi.yaml) | Built |
 | `GET /v1/instruments/{symbol}` | Yes | Alpaca | Decided |
 | `GET /v1/instruments/{symbol}/bars` | Yes | Alpaca assets, bars and calendar; contract: [`005-price-history/contracts/bars.openapi.yaml`](005-price-history/contracts/bars.openapi.yaml) | Built |
@@ -115,7 +120,7 @@ No token is bundled in the app. Each install gets its own at runtime.
 { "error": { "code": "rate_limited", "message": "Too many requests. Try again shortly.", "requestId": "5GQ3..." } }
 ```
 
-Clients branch on `code`, never on `message`. Watchlist codes (Built): `invalid_symbol` (400) and `watchlist_full` (409). Bars codes (Built): `invalid_symbol`, `invalid_query`, `invalid_period`, `invalid_resolution`, `invalid_window`, `window_too_large` (400); `market_data_busy` and `market_data_unavailable` (503, with `Retry-After`).
+Clients branch on `code`, never on `message`. Auth codes (Built): `unauthorized` (401, missing or bad access token on a protected route), `invalid_request` (400), `invalid_refresh_token` (401, unknown or expired) and `refresh_token_reused` (401, the session was revoked); all mean "sign in again" except `invalid_request`. Watchlist codes (Built): `invalid_symbol` (400) and `watchlist_full` (409). Bars codes (Built): `invalid_symbol`, `invalid_query`, `invalid_period`, `invalid_resolution`, `invalid_window`, `window_too_large` (400); `market_data_busy` and `market_data_unavailable` (503, with `Retry-After`).
 
 **Symbols (Decided).** Crypto pairs use Alpaca's no-separator form (`BTCUSD`), so no slash ever appears in a URL path. The server asks Alpaca's assets endpoint whether a symbol is a stock or crypto; the asset's own pair name (`BTC/USD`) is used only inside `sdk/alpaca` for crypto bars. Stock tickers such as `BRK.B` are unchanged.
 
@@ -142,6 +147,7 @@ Responses are paginated, so follow `next_page_token` until it is null (at most 1
 - An explicit stock window that lies entirely in a closed period moves back to end when the previous session ends, keeping its length. Crypto windows never move.
 - Windows are rounded out to whole bars: stock days and weeks on New York midnight (weeks from Monday), crypto on UTC midnight. The response reports the window actually used.
 - A window over 2,000 bars is refused. Results are kept in memory for 1 hour per symbol, resolution and window; on an Alpaca failure a kept copy is served.
+- **Planned (feature 006):** explicit windows also accept `resolution=1Min` (at most 2,000 minutes), so the app can load the current candle's minutes before live minute candles take over (§7.4). Periods never use it.
 
 ### 6.1 Alpaca endpoints
 
@@ -173,7 +179,7 @@ Feature 001 ([`001-live-quotes`](001-live-quotes/plan.md)). Stocks only; crypto 
 
 - **On demand.** Nothing is subscribed until a client subscribes to a symbol, and the backend doesn't connect to Alpaca before then. Symbols are reference-counted across clients: subscribed at Alpaca on the first client, unsubscribed after the last one leaves. The connection then stays open.
 - **Trades and quotes** are subscribed for each symbol on the IEX stream, one subscribe or unsubscribe request at a time.
-- **15 symbols at once, shared by every user.** The free plan's limit of 30 counts each symbol once per channel; 16 symbols on both channels got error `405` (checked 2026-12-19, [research R2](001-live-quotes/research.md)). Past 15, a client gets `symbol_limit` for the extra symbols, so the app should subscribe only to the rows on screen.
+- **30 subscriptions per account, counted per symbol per channel**, shared by every user (checked 2026-12-19, [001 research R2](001-live-quotes/research.md)). Channel groups: **prices** = `trades` + `quotes` (2 per symbol); **bars** = `bars` + `updatedBars` + `dailyBars` (3 per symbol, planned in feature 006). Each (symbol, group) is charged once on its first subscriber and released after its last. A subscribe is admitted symbol by symbol in message order; what doesn't fit gets `symbol_limit`, so Alpaca never has to refuse. With prices only that is 15 symbols; the detail screen (prices + candles) needs 5 and each visible list row 2, so the app subscribes only to what is on screen.
 - **One stream connection per Alpaca account.** A second server, a laptop running `make run`, or an Insomnia stream on the same keys gets error `406` on whichever connects second. Local development should use the `FAKEPACA` test stream (it runs at all hours; development only) or a separate account while the deployed backend is running.
 - **Reading never waits on clients.** The read loop only updates the in-memory price and each client's latest-quote map; Alpaca disconnects slow readers.
 - **Reconnect** with full-jitter backoff (a random delay under a cap that doubles from 1 s to 60 s), re-authenticate, resubscribe the whole set. Clients get `status: reconnecting`, then `live`. Error `402` (bad keys) stops retrying: `status: unavailable` until a restart.
@@ -191,7 +197,7 @@ Figures checked on 2026-12-17 at 11:56 UTC. Alpaca's own crypto bars also use qu
 - **Snapshots backfill.** Every 2 s (`QUOTE_BACKFILL_INTERVAL`), subscribed symbols with no price, or whose previous close isn't known yet, are filled with one `GET /v2/stocks/snapshots?symbols=…&feed=iex` call: `latestTrade`, then `latestQuote`, and `prevDailyBar.c` as the previous close. No call when nothing is missing, so at most 30 calls a minute of the 200 allowed.
 - **Unavailable symbols.** A symbol still without a price after 5 completed backfill runs (a failed call doesn't count) is reported once as `unavailable` and no longer polled until a client subscribes to it again. Alpaca's stream accepts unknown, crypto and malformed symbols without an error, so they end up here.
 
-### 7.2 Client WebSocket: `/v1/stream` (Built)
+### 7.2 Client WebSocket: `/v1/stream` (Built; candles planned in feature 006)
 
 Contract: [`001-live-quotes/contracts/stream.asyncapi.yaml`](001-live-quotes/contracts/stream.asyncapi.yaml).
 
@@ -227,13 +233,20 @@ type Quote = {
 |---|---|---|
 | `bad_request` | Malformed JSON, unknown `type`, no symbols or more than 30 | Stays open |
 | `invalid_symbol` | Symbols that fail the format check, listed in `symbols`; the rest of the message is still processed | Stays open |
-| `symbol_limit` | The 15-symbol upstream limit is reached; the refused symbols are in `symbols` | Stays open |
+| `symbol_limit` | The listed symbols don't fit in the 30 upstream subscriptions (§7.1); the others in the message were accepted. Carries `"channel":"bars"` when candles were refused | Stays open |
 | `unauthorized` | Missing, late, invalid or another user's token, or a message before auth | Closed, 1008 |
 | `token_expired` | The token expired without a fresh one | Closed, 1008 |
 
 Other closes: `1008 slow_client` when a client can't keep up (its write takes over 5 s or 16 control messages are waiting), `1009` for a message over 4,096 bytes, `1001` when the server stops. A browser `Origin` must be the server's host or listed in `ALLOWED_ORIGINS`; native apps send none and need no setting.
 
 The server keeps only the latest quote per symbol and sends at most one batch every 100 ms per client. A slow client therefore misses intermediate prices but never builds up a backlog, and never delays other clients.
+
+**Candles (Planned, feature 006: [`006-live-bars`](006-live-bars/plan.md)).**
+- `subscribe` and `unsubscribe` take an optional `channels`: `["prices"]` is the default; `"bars"` adds Alpaca's minute, corrected-minute and daily candles. Prices and candles are subscribed separately.
+- Candles arrive as `{"type":"bars","data":[Bar]}` in the same 100 ms batch, before `quotes`. A Bar has `symbol`, `kind` (`minute` or `daily`), `time` (Unix seconds: the minute's start, or New York midnight for daily), `open`, `high`, `low`, `close`, `volume`, `tradeCount`, `vwap` and `revised`.
+- Candles are never dropped for slow clients: each minute arrives in its latest version, with at most 120 waiting per symbol.
+- A bars-only subscribe gets no snapshot; the app loads history at `1Min` (§6).
+- Capacity is counted in subscriptions (§7.1): `symbol_limit` means the 30 are in use; on a bars refusal the error carries `"channel":"bars"`. The app subscribes to candles only on the detail screen.
 
 ### 7.3 Client handling (Decided)
 
@@ -247,6 +260,8 @@ The server keeps only the latest quote per symbol and sends at most one batch ev
 
 Start buffering ticks, request history, then apply buffered ticks newer than the last bar. This avoids a gap between the two.
 
+**With live candles (Planned, feature 006).** The chart subscribes to the symbol's `bars` channel first and buffers candles. It loads the period's history, plus `1Min` bars from the current candle's start to now. Then it applies the buffered candles: a minute replaces any minute with the same time. Merge rules are in [`006-live-bars/quickstart.md`](006-live-bars/quickstart.md) §2.
+
 ## 8. Client state ownership (Decided)
 
 | State | Owner | Persisted |
@@ -256,13 +271,17 @@ Start buffering ticks, request history, then apply buffered ticks newer than the
 | Live quotes, connection status | Zustand | No, old prices could look live |
 | Guest token | Secure storage | Yes |
 
-## 9. Data model (Proposed)
+## 9. Data model (Built)
 
 ```
 users            id uuid PK, created_at timestamptz
 watchlist_items  user_id uuid FK -> users, symbol text, created_at timestamptz
                  PK (user_id, symbol)
+refresh_tokens   id uuid PK, user_id uuid FK -> users, family_id uuid,
+                 token_hash bytea UNIQUE (SHA-256), expires_at, used_at, revoked_at, created_at
 ```
+
+`refresh_tokens` (migration `000003`) keeps one row per issued refresh token, never the token itself. A refresh marks its row used and inserts the next one; reuse or logout sets `revoked_at` on the whole family.
 
 The composite key makes adding the same symbol twice harmless.
 
@@ -291,7 +310,7 @@ The composite key makes adding the same symbol twice harmless.
 ## 12. Configuration
 
 **Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`, `ALPACA_STREAM_URL` (default `wss://stream.data.alpaca.markets/v2/iex`), `QUOTE_BACKFILL_INTERVAL` (default `2s`), `ALLOWED_ORIGINS` (comma-separated browser origins for `/v1/stream`; empty by default).
-**Next:** database URL, token signing key.
+**Built (feature 003):** `DATABASE_URL` and `JWT_SIGNING_KEY` (both required; secrets), `ACCESS_TOKEN_TTL` (default `15m`), `REFRESH_TOKEN_TTL` (default `720h`, must be longer than the access TTL), `REFRESH_RATE_PER_MINUTE` (default 30) and `REFRESH_RATE_BURST` (default 10).
 
 Secrets live only in the backend's environment. Anything named `EXPO_PUBLIC_*` ships in the app and is public.
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sarwa mini trading — price history
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Bars for one instrument, for the chart on the detail screen (feature 005).
     Every response, errors included, carries `Cache-Control: no-store` and `X-Request-ID`.
@@ -35,7 +35,7 @@ paths:
             $ref: '#/components/schemas/Period'
         - name: resolution
           in: query
-          description: Required with from and to.
+          description: Required with from and to. 1Min is accepted here only (feature 006).
           schema:
             $ref: '#/components/schemas/Resolution'
         - name: from
@@ -120,7 +120,11 @@ components:
       enum: [1D, 1W, 1M, 3M, 1Y, 5Y]
     Resolution:
       type: string
-      enum: [5Min, 30Min, 1Hour, 1Day, 1Week]
+      enum: [1Min, 5Min, 30Min, 1Hour, 1Day, 1Week]
+      description: >
+        1Min is accepted only in an explicit window (resolution + from + to), never chosen by a
+        period; a window may hold at most 2,000 minutes. It lets the app load the current candle's
+        minutes before live minute candles (GET /v1/stream, channel bars, feature 006) take over.
     Bars:
       type: object
       required: [symbol, period, resolution, from, to, hasMore, points]

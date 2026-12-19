@@ -15,6 +15,8 @@ const MaxBars = 2000
 type Resolution string
 
 const (
+	// Res1Min is for explicit windows only: no period uses it (feature 006 FR-040).
+	Res1Min  Resolution = "1Min"
 	Res5Min  Resolution = "5Min"
 	Res30Min Resolution = "30Min"
 	Res1Hour Resolution = "1Hour"
@@ -26,6 +28,8 @@ const (
 // nominal lengths for the bar-count check; rounding uses calendar days and weeks.
 func (r Resolution) Duration() time.Duration {
 	switch r {
+	case Res1Min:
+		return time.Minute
 	case Res5Min:
 		return 5 * time.Minute
 	case Res30Min:

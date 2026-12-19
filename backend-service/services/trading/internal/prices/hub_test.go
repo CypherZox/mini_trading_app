@@ -280,3 +280,319 @@ func TestHub_RemoveAndCloseAll(t *testing.T) {
 		}
 	})
 }
+
+// --- Feature 006: candle tracking and channel errors. ---
+
+// FR-003: tracking a symbol's candles doesn't make the client receive its prices, and
+// untracking candles leaves its prices alone.
+func TestHub_BarTrackingIsSeparateFromPrices(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h, "MSFT")
+		c.received(t) // ready
+
+		h.TrackBars(id, []string{"AAPL", "MSFT"})
+		h.Publish(q("AAPL", 101))
+		time.Sleep(100 * time.Millisecond)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("candle-only AAPL sent %v, want nothing", types(got))
+		}
+
+		h.UntrackBars(id, []string{"MSFT"})
+		h.Publish(q("MSFT", 401))
+		time.Sleep(100 * time.Millisecond)
+		got := c.received(t)
+		if len(got) != 1 || !slices.Equal(quoteSymbols(got[0]), []string{"MSFT"}) {
+			t.Fatalf("got %v, want MSFT's price still delivered", types(got))
+		}
+	})
+}
+
+// FR-012, research R8: a bars refusal says which channel; a prices error is unchanged.
+func TestHub_SendChannelErrorNamesBars(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h)
+		c.received(t)
+
+		h.SendChannelError(id, "symbol_limit", []string{"NVDA"}, prices.ChannelBars)
+		h.SendError(id, "symbol_limit", []string{"AMD"})
+		got := c.received(t)
+		if len(got) != 2 {
+			t.Fatalf("got %v, want two errors", types(got))
+		}
+		bars, plain := got[0].m, got[1].m
+		if bars["code"] != "symbol_limit" || bars["channel"] != "bars" || bars["message"] == "" ||
+			len(bars["symbols"].([]any)) != 1 || bars["symbols"].([]any)[0] != "NVDA" {
+			t.Errorf("bars error = %v, want symbol_limit for NVDA with channel bars", bars)
+		}
+		if _, ok := plain["channel"]; ok || plain["code"] != "symbol_limit" {
+			t.Errorf("prices error = %v, want no channel field", plain)
+		}
+	})
+}
+
+// FR-035, research R6: unavailable reaches clients tracking the symbol on either channel,
+// once per client.
+func TestHub_UnavailableReachesBothChannels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		both, bothID := connect(h, "ZZZZ")
+		h.TrackBars(bothID, []string{"ZZZZ"})
+		barsOnly, barsID := connect(h)
+		h.TrackBars(barsID, []string{"ZZZZ", "QQQQ"})
+		other, _ := connect(h, "AAPL")
+		both.received(t)
+		barsOnly.received(t)
+		other.received(t)
+
+		h.Unavailable([]string{"ZZZZ", "QQQQ"})
+		got := both.received(t)
+		if len(got) != 1 || got[0].typ() != "unavailable" || len(got[0].m["symbols"].([]any)) != 1 {
+			t.Errorf("client on both channels got %v, want one unavailable naming ZZZZ once", got)
+		}
+		got = barsOnly.received(t)
+		if len(got) != 1 || got[0].typ() != "unavailable" || len(got[0].m["symbols"].([]any)) != 2 {
+			t.Errorf("candle-only client got %v, want one unavailable naming ZZZZ and QQQQ", got)
+		}
+		if got := other.received(t); len(got) != 0 {
+			t.Errorf("unrelated client got %v, want nothing", types(got))
+		}
+	})
+}
+
+// --- Feature 006: candle delivery (research R7). ---
+
+var m0 = time.Date(2026, 12, 18, 15, 30, 0, 0, time.UTC)
+
+func minute(symbol string, i int, close float64) prices.Bar {
+	return prices.Bar{Symbol: symbol, Kind: prices.BarMinute, Time: m0.Add(time.Duration(i) * time.Minute),
+		Open: close, High: close, Low: close, Close: close, Volume: 100, TradeCount: 3, VWAP: close}
+}
+
+func daily(symbol string, day int, close float64) prices.Bar {
+	return prices.Bar{Symbol: symbol, Kind: prices.BarDaily, Time: time.Date(2026, 12, 18+day, 5, 0, 0, 0, time.UTC),
+		Open: close, High: close, Low: close, Close: close, Volume: 9000, TradeCount: 300, VWAP: close}
+}
+
+// barKeys lists a bars message's elements as "SYMBOL kind time".
+func barKeys(m msg) []string {
+	data, _ := m.m["data"].([]any)
+	out := make([]string, len(data))
+	for i, d := range data {
+		b := d.(map[string]any)
+		out[i] = b["symbol"].(string) + " " + b["kind"].(string) + " " + time.Unix(int64(b["time"].(float64)), 0).UTC().Format("15:04")
+	}
+	return out
+}
+
+func barField(m msg, i int, key string) any { return m.m["data"].([]any)[i].(map[string]any)[key] }
+
+// FR-003, SC-006: candles reach only clients tracking that symbol's candles; a prices-only
+// client never gets a bars message.
+func TestHub_BarsOnlyToBarTrackers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		candles, cID := connect(h)
+		h.TrackBars(cID, []string{"AAPL"})
+		pricesOnly, _ := connect(h, "AAPL")
+		candles.received(t)
+		pricesOnly.received(t)
+
+		h.PublishBar(minute("AAPL", 0, 200))
+		h.Publish(q("AAPL", 200))
+		time.Sleep(100 * time.Millisecond)
+
+		if got := candles.received(t); !slices.Equal(types(got), []string{"bars"}) {
+			t.Errorf("candle client got %v, want [bars]", types(got))
+		}
+		if got := pricesOnly.received(t); !slices.Equal(types(got), []string{"quotes"}) {
+			t.Errorf("prices-only client got %v, want [quotes]", types(got))
+		}
+	})
+}
+
+// FR-030, research R7: distinct candles are separate elements of one bars message, sorted by
+// symbol, kind (minute first), then time; with every field in the contract's units.
+func TestHub_BarsBatchKeepsDistinctCandlesSorted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h)
+		h.TrackBars(id, []string{"AAPL", "MSFT"})
+		c.received(t)
+
+		h.PublishBar(daily("AAPL", 0, 201))
+		h.PublishBar(minute("MSFT", 0, 400))
+		h.PublishBar(minute("AAPL", 1, 201))
+		h.PublishBar(minute("AAPL", 0, 200))
+		time.Sleep(100 * time.Millisecond)
+
+		got := c.received(t)
+		if len(got) != 1 || got[0].typ() != "bars" {
+			t.Fatalf("got %v, want one bars message", types(got))
+		}
+		want := []string{"AAPL minute 15:30", "AAPL minute 15:31", "AAPL daily 05:00", "MSFT minute 15:30"}
+		if keys := barKeys(got[0]); !slices.Equal(keys, want) {
+			t.Fatalf("elements %v, want %v", keys, want)
+		}
+		first := got[0].m["data"].([]any)[0].(map[string]any)
+		for k, v := range map[string]any{
+			"time": float64(m0.Unix()), "open": 200.0, "high": 200.0, "low": 200.0, "close": 200.0,
+			"volume": 100.0, "tradeCount": 3.0, "vwap": 200.0, "revised": false,
+		} {
+			if first[k] != v {
+				t.Errorf("%s = %v, want %v", k, first[k], v)
+			}
+		}
+		if len(first) != 11 {
+			t.Errorf("element has %d fields, want the contract's 11: %v", len(first), first)
+		}
+
+		time.Sleep(time.Second)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("nothing published, but got %v", types(got))
+		}
+	})
+}
+
+// Research R7: a flush writes control messages, then candles, then quotes.
+func TestHub_FlushOrderControlBarsQuotes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h, "AAPL")
+		h.TrackBars(id, []string{"AAPL"})
+		c.received(t)
+
+		h.Publish(q("AAPL", 200))
+		h.PublishBar(minute("AAPL", 0, 200))
+		h.SendError(id, "symbol_limit", []string{"NFLX"})
+		time.Sleep(100 * time.Millisecond)
+		if got := types(c.received(t)); !slices.Equal(got, []string{"error", "bars", "quotes"}) {
+			t.Fatalf("got %v, want [error bars quotes]", got)
+		}
+	})
+}
+
+// Research R7: untracking a symbol's candles drops its waiting ones.
+func TestHub_UntrackBarsDropsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h)
+		h.TrackBars(id, []string{"AAPL"})
+		c.received(t)
+
+		h.PublishBar(minute("AAPL", 0, 200))
+		h.UntrackBars(id, []string{"AAPL"})
+		time.Sleep(100 * time.Millisecond)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want nothing", types(got))
+		}
+	})
+}
+
+// FR-023, FR-031: a correction replaces its unsent version; a version already sent is
+// followed by the correction; replacing never counts as dropped.
+func TestHub_RevisedMinuteReplacesUnsentVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h)
+		h.TrackBars(id, []string{"AAPL"})
+		c.received(t)
+
+		first := minute("AAPL", 0, 200)
+		fixed := first
+		fixed.Volume, fixed.TradeCount, fixed.Revised = 150, 5, true
+		if n := h.PublishBar(first) + h.PublishBar(fixed); n != 0 {
+			t.Fatalf("dropped %d, want 0 for a replacement", n)
+		}
+		time.Sleep(100 * time.Millisecond)
+		got := c.received(t)
+		if len(got) != 1 || len(barKeys(got[0])) != 1 || barField(got[0], 0, "revised") != true || barField(got[0], 0, "volume") != 150.0 {
+			t.Fatalf("got %v, want one element: the correction", got)
+		}
+
+		again := fixed
+		again.Volume = 160
+		h.PublishBar(again)
+		time.Sleep(100 * time.Millisecond)
+		got = c.received(t)
+		if len(got) != 1 || barField(got[0], 0, "volume") != 160.0 {
+			t.Fatalf("got %v, want the later correction sent too", got)
+		}
+	})
+}
+
+// FR-033, data-model.md Limits: a 121st waiting distinct minute evicts that symbol's oldest
+// and counts as dropped; other symbols are untouched; one daily candle per symbol.
+func TestHub_WaitingCandlesAreBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		c, id := connect(h)
+		h.TrackBars(id, []string{"AAPL", "MSFT"})
+		c.received(t)
+
+		dropped := h.PublishBar(minute("MSFT", 0, 400))
+		for i := range 121 {
+			dropped += h.PublishBar(minute("AAPL", i, 200))
+		}
+		dropped += h.PublishBar(daily("AAPL", 0, 200))
+		dropped += h.PublishBar(daily("AAPL", 1, 201)) // the next day replaces it
+		if dropped != 2 {
+			t.Fatalf("dropped %d, want 2 (AAPL's oldest minute and the older day)", dropped)
+		}
+		time.Sleep(100 * time.Millisecond)
+
+		got := c.received(t)
+		if len(got) != 1 {
+			t.Fatalf("got %v, want one bars message", types(got))
+		}
+		keys := barKeys(got[0])
+		if len(keys) != 122 || keys[0] != "AAPL minute 15:31" || keys[119] != "AAPL minute 17:30" ||
+			keys[120] != "AAPL daily 05:00" || keys[121] != "MSFT minute 15:30" {
+			t.Fatalf("%d elements, first %q, want 120 AAPL minutes from 15:31, 1 daily, 1 MSFT", len(keys), keys[0])
+		}
+		if day := barField(got[0], 120, "time"); day != float64(daily("AAPL", 1, 0).Time.Unix()) {
+			t.Errorf("daily time = %v, want the newer day", day)
+		}
+	})
+}
+
+// FR-033, FR-032: a client that stops reading is closed by the existing 5 s rule; another
+// client keeps getting candles.
+func TestHub_SlowCandleClientIsolated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := prices.NewHub(zap.NewNop())
+		defer h.CloseAll()
+		slow, slowID := connect(h)
+		fast, fastID := connect(h)
+		h.TrackBars(slowID, []string{"AAPL"})
+		h.TrackBars(fastID, []string{"AAPL"})
+		slow.received(t)
+		fast.received(t)
+		slow.block.Store(true)
+
+		for i := range 60 {
+			h.PublishBar(minute("AAPL", i, 200))
+			time.Sleep(100 * time.Millisecond)
+		}
+		if code, reason, ok := slow.closedWith(); !ok || code != websocket.StatusPolicyViolation || reason != "slow_client" {
+			t.Fatalf("slow client close = %v %q %v, want 1008 slow_client", code, reason, ok)
+		}
+		n := 0
+		for _, m := range fast.received(t) {
+			n += len(barKeys(m))
+		}
+		if n != 60 {
+			t.Fatalf("fast client got %d candles, want all 60", n)
+		}
+	})
+}

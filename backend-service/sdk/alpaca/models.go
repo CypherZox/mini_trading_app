@@ -108,11 +108,16 @@ type StreamAuth struct {
 	Secret string `json:"secret"`
 }
 
-// StreamSubscribe changes subscriptions; Action is "subscribe" or "unsubscribe".
+// StreamSubscribe changes subscriptions; Action is "subscribe" or "unsubscribe". Every list
+// is omitted when empty, so a prices request carries only trades and quotes, and a bars
+// request only the three bar channels.
 type StreamSubscribe struct {
-	Action string   `json:"action"`
-	Trades []string `json:"trades,omitempty"`
-	Quotes []string `json:"quotes,omitempty"`
+	Action      string   `json:"action"`
+	Trades      []string `json:"trades,omitempty"`
+	Quotes      []string `json:"quotes,omitempty"`
+	Bars        []string `json:"bars,omitempty"`
+	UpdatedBars []string `json:"updatedBars,omitempty"`
+	DailyBars   []string `json:"dailyBars,omitempty"`
 }
 
 // StreamControl is a "success" or "error" element. Code is set on errors only.
@@ -124,10 +129,12 @@ type StreamControl struct {
 
 // StreamSubscription is the full subscription list, sent after every (un)subscribe.
 type StreamSubscription struct {
-	T      string   `json:"T"` // "subscription"
-	Trades []string `json:"trades"`
-	Quotes []string `json:"quotes"`
-	Bars   []string `json:"bars"`
+	T           string   `json:"T"` // "subscription"
+	Trades      []string `json:"trades"`
+	Quotes      []string `json:"quotes"`
+	Bars        []string `json:"bars"`
+	UpdatedBars []string `json:"updatedBars"`
+	DailyBars   []string `json:"dailyBars"`
 }
 
 // StreamTrade is a "t" element.
@@ -142,4 +149,12 @@ type StreamQuote struct {
 	T      string `json:"T"`
 	Symbol string `json:"S"`
 	Quote
+}
+
+// StreamBar is a "b" (minute), "u" (corrected minute) or "d" (running daily) element. Its
+// fields are those of a REST bar; v and n are whole numbers for stocks.
+type StreamBar struct {
+	T      string `json:"T"`
+	Symbol string `json:"S"`
+	Bar
 }

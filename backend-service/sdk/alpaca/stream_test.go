@@ -21,13 +21,15 @@ const eventTimeout = 5 * time.Second
 
 // event is one handler call, recorded in order.
 type event struct {
-	kind    string // "trade", "quote", "state", "rejected"
+	kind    string // "trade", "quote", "state", "rejected", "bar", "barsRejected"
 	symbol  string
 	trade   alpaca.Trade
 	quote   alpaca.Quote
 	state   alpaca.StreamState
 	symbols []string
 	reason  alpaca.RejectReason
+	barKind alpaca.BarKind
+	bar     alpaca.Bar
 }
 
 // newHandler returns a generated mock handler that records every call into a channel.
@@ -520,6 +522,321 @@ func TestStream_AuthFailedNeverRedials(t *testing.T) {
 		}
 		if e := <-events; e.kind != "state" || e.state != alpaca.StreamAuthFailed {
 			t.Fatalf("got %+v, want authFailed", e)
+		}
+	})
+}
+
+// --- Feature 006: the bars group (research R1, R5). ---
+
+// barHandler is a StreamHandler that also implements alpaca.BarHandler, recording into the
+// same ordered event channel.
+type barHandler struct {
+	*mocks.MockStreamHandler
+	events chan event
+}
+
+func (h barHandler) OnBar(symbol string, kind alpaca.BarKind, b alpaca.Bar) {
+	h.events <- event{kind: "bar", symbol: symbol, barKind: kind, bar: b}
+}
+
+func (h barHandler) OnBarsRejected(symbols []string, reason alpaca.RejectReason) {
+	h.events <- event{kind: "barsRejected", symbols: symbols, reason: reason}
+}
+
+func newBarHandler(t *testing.T) (barHandler, chan event) {
+	t.Helper()
+	m, events := newHandler(t)
+	return barHandler{MockStreamHandler: m, events: events}, events
+}
+
+// The compile-time proof that the test handler is what the stream looks for.
+var _ alpaca.BarHandler = barHandler{}
+
+func wantBarsAction(t *testing.T, got alpacatest.Action, action string, symbols ...string) {
+	t.Helper()
+	if got.Action != action || len(got.Trades) != 0 || len(got.Quotes) != 0 ||
+		!slices.Equal(got.Bars, symbols) || !slices.Equal(got.UpdatedBars, symbols) || !slices.Equal(got.DailyBars, symbols) {
+		t.Fatalf("got %+v, want %s of %v on bars, updatedBars and dailyBars only", got, action, symbols)
+	}
+}
+
+// R1, R5: b, u and d elements, mixed with trades and quotes in one frame, reach a BarHandler
+// in order with every field; an element that fails to decode is skipped.
+func TestStream_RoutesBarsToBarHandler(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	h, events := newBarHandler(t)
+	s := startReal(t, fake, h, "AAPL")
+	s.SubscribeBars([]string{"AAPL"})
+	fake.Next(t) // auth
+	wantAction(t, fake.Next(t), "subscribe", "AAPL")
+	wantBarsAction(t, fake.Next(t), "subscribe", "AAPL")
+	wantState(t, events, alpaca.StreamConnected)
+
+	fake.Send(t, `[
+	  {"T":"t","S":"AAPL","i":1,"x":"V","p":200.5,"s":10,"c":["@"],"z":"C","t":"2026-12-18T15:31:00.1Z"},
+	  {"T":"b","S":"AAPL","o":200.1,"h":200.9,"l":199.8,"c":200.4,"v":1520,"vw":200.35,"n":42,"t":"2026-12-18T15:30:00Z"},
+	  {"T":"b","S":"AAPL","o":"broken","t":"2026-12-18T15:30:00Z"},
+	  {"T":"u","S":"AAPL","o":200.1,"h":201.0,"l":199.8,"c":200.4,"v":1600,"vw":200.4,"n":44,"t":"2026-12-18T15:30:00Z"},
+	  {"T":"q","S":"AAPL","bx":"V","bp":200.4,"bs":1,"ax":"V","ap":200.6,"as":2,"c":["R"],"z":"C","t":"2026-12-18T15:31:00.2Z"},
+	  {"T":"d","S":"AAPL","o":198,"h":201,"l":197.5,"c":200.4,"v":905000,"vw":199.9,"n":10100,"t":"2026-12-18T05:00:00Z"}
+	]`)
+
+	if e := next(t, events); e.kind != "trade" || e.trade.Price != 200.5 {
+		t.Fatalf("first = %+v, want the trade", e)
+	}
+	e := next(t, events)
+	want := alpaca.Bar{T: time.Date(2026, 12, 18, 15, 30, 0, 0, time.UTC), O: 200.1, H: 200.9, L: 199.8, C: 200.4, V: 1520, N: 42, VW: 200.35}
+	if e.kind != "bar" || e.symbol != "AAPL" || e.barKind != alpaca.BarMinute || e.bar != want {
+		t.Fatalf("second = %+v, want minute bar %+v", e, want)
+	}
+	if e = next(t, events); e.kind != "bar" || e.barKind != alpaca.BarUpdated || e.bar.V != 1600 || e.bar.N != 44 || !e.bar.T.Equal(want.T) {
+		t.Fatalf("third = %+v, want the updated minute (the broken element skipped)", e)
+	}
+	if e = next(t, events); e.kind != "quote" || e.quote.AskPrice != 200.6 {
+		t.Fatalf("fourth = %+v, want the quote", e)
+	}
+	e = next(t, events)
+	if e.kind != "bar" || e.barKind != alpaca.BarDaily || e.bar.V != 905000 ||
+		!e.bar.T.Equal(time.Date(2026, 12, 18, 5, 0, 0, 0, time.UTC)) {
+		t.Fatalf("fifth = %+v, want the daily bar", e)
+	}
+}
+
+// R5: a handler that isn't a BarHandler gets its trades as before and never sees bars.
+func TestStream_PlainHandlerIgnoresBars(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	h, events := newHandler(t)
+	startReal(t, fake, h, "AAPL")
+	fake.Next(t)
+	fake.Next(t)
+	wantState(t, events, alpaca.StreamConnected)
+
+	fake.Send(t, `[
+	  {"T":"b","S":"AAPL","o":1,"h":1,"l":1,"c":1,"v":1,"vw":1,"n":1,"t":"2026-12-18T15:30:00Z"},
+	  {"T":"t","S":"AAPL","i":2,"x":"V","p":201,"s":1,"c":["@"],"z":"C","t":"2026-12-18T15:31:00Z"}
+	]`)
+	if e := next(t, events); e.kind != "trade" || e.trade.Price != 201 {
+		t.Fatalf("got %+v, want only the trade", e)
+	}
+}
+
+// subReply is Alpaca's full subscription list for the given prices and bars symbols.
+func subReply(prices, bars string) string {
+	return fmt.Sprintf(`[{"T":"subscription","trades":%s,"quotes":%s,"bars":%s,"updatedBars":%s,"dailyBars":%s}]`,
+		prices, prices, bars, bars, bars)
+}
+
+// connect plays Alpaca's side up to "authenticated" and returns the client's next request.
+func connect(t *testing.T, c *fakeConn) []string {
+	t.Helper()
+	c.send(`[{"T":"success","msg":"connected"}]`)
+	if got := c.sent(); len(got) != 1 {
+		t.Fatalf("after connected, client sent %v, want one auth", got)
+	}
+	c.send(`[{"T":"success","msg":"authenticated"}]`)
+	return c.sent()
+}
+
+func wantSent(t *testing.T, got []string, want string) {
+	t.Helper()
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("sent %v, want [%s]", got, want)
+	}
+}
+
+// R5: a bars request sets the three bar channels to the same sorted list and nothing else; a
+// prices request is byte-for-byte what it was before feature 006.
+func TestStream_BarsRequestUsesTheThreeChannels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newBarHandler(t)
+		d := newDialer()
+		c := newFakeConn()
+		d.results <- c
+		s := startFake(t, d, h)
+		s.Subscribe([]string{"AAPL"})
+		s.SubscribeBars([]string{"TSLA", "MSFT"})
+
+		wantSent(t, connect(t, c), `{"action":"subscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		c.send(subReply(`["AAPL"]`, `[]`))
+		wantSent(t, c.sent(), `{"action":"subscribe","bars":["MSFT","TSLA"],"updatedBars":["MSFT","TSLA"],"dailyBars":["MSFT","TSLA"]}`)
+		c.send(subReply(`["AAPL"]`, `["MSFT","TSLA"]`))
+		if got := c.sent(); len(got) != 0 {
+			t.Fatalf("sent %v after both replies, want nothing", got)
+		}
+
+		s.UnsubscribeBars([]string{"TSLA"})
+		wantSent(t, c.sent(), `{"action":"unsubscribe","bars":["TSLA"],"updatedBars":["TSLA"],"dailyBars":["TSLA"]}`)
+	})
+}
+
+// R5: one request in flight across both groups; then prices removals, bars removals, prices
+// additions, bars additions.
+func TestStream_GroupsShareOneRequestInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newBarHandler(t)
+		d := newDialer()
+		c := newFakeConn()
+		d.results <- c
+		s := startFake(t, d, h)
+		s.Subscribe([]string{"AAPL"})
+		s.SubscribeBars([]string{"TSLA"})
+		connect(t, c)
+		c.send(subReply(`["AAPL"]`, `[]`))
+		c.sent()
+		c.send(subReply(`["AAPL"]`, `["TSLA"]`))
+		c.sent()
+
+		s.Subscribe([]string{"MSFT"})
+		wantSent(t, c.sent(), `{"action":"subscribe","trades":["MSFT"],"quotes":["MSFT"]}`)
+		// While MSFT waits for its reply, change everything.
+		s.SubscribeBars([]string{"AMD"})
+		s.Subscribe([]string{"NVDA"})
+		s.UnsubscribeBars([]string{"TSLA"})
+		s.Unsubscribe([]string{"AAPL"})
+		if got := c.sent(); len(got) != 0 {
+			t.Fatalf("sent %v while a request was in flight, want nothing", got)
+		}
+
+		c.send(subReply(`["AAPL","MSFT"]`, `["TSLA"]`))
+		wantSent(t, c.sent(), `{"action":"unsubscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		c.send(subReply(`["MSFT"]`, `["TSLA"]`))
+		wantSent(t, c.sent(), `{"action":"unsubscribe","bars":["TSLA"],"updatedBars":["TSLA"],"dailyBars":["TSLA"]}`)
+		c.send(subReply(`["MSFT"]`, `[]`))
+		wantSent(t, c.sent(), `{"action":"subscribe","trades":["NVDA"],"quotes":["NVDA"]}`)
+		c.send(subReply(`["MSFT","NVDA"]`, `[]`))
+		wantSent(t, c.sent(), `{"action":"subscribe","bars":["AMD"],"updatedBars":["AMD"],"dailyBars":["AMD"]}`)
+	})
+}
+
+// FR-004: wanting candles alone is enough to connect; nothing connects before.
+func TestStream_BarsAloneDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newBarHandler(t)
+		d := newDialer()
+		s := startFake(t, d, h)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if n := len(d.dials()); n != 0 {
+			t.Fatalf("%d dials before anything was wanted, want 0", n)
+		}
+		d.results <- newFakeConn()
+		s.SubscribeBars([]string{"TSLA"})
+		synctest.Wait()
+		if n := len(d.dials()); n != 1 {
+			t.Fatalf("%d dials after the first candle subscription, want 1", n)
+		}
+	})
+}
+
+// R5: a bars symbol missing from the reply's bars list is rejected as invalid, on the bars
+// group only.
+func TestStream_BarsLeftOutAreRejected(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	fake.LeaveOut("ZZZZ")
+	h, events := newBarHandler(t)
+	s := startReal(t, fake, h, "AAPL")
+	s.SubscribeBars([]string{"AAPL", "ZZZZ"})
+	fake.Next(t)
+	fake.Next(t)
+	wantBarsAction(t, fake.Next(t), "subscribe", "AAPL", "ZZZZ")
+
+	e := next(t, events)
+	if e.kind != "barsRejected" || !slices.Equal(e.symbols, []string{"ZZZZ"}) || e.reason != alpaca.RejectInvalid {
+		t.Fatalf("got %+v, want ZZZZ's candles rejected as invalid", e)
+	}
+	wantState(t, events, alpaca.StreamConnected)
+	if got := fake.SubscribedBars(); !slices.Equal(got, []string{"AAPL"}) {
+		t.Errorf("bars = %v, want [AAPL]", got)
+	}
+}
+
+// R2, R5: the fake counts 2 per price symbol and 3 per bars symbol; a bars subscribe past the
+// limit gets 405 and is rejected as limit; the prices group is untouched.
+func TestStream_Error405OnBarsRejectsLimit(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	fake.SetLimit(5)
+	h, events := newBarHandler(t)
+	s := startReal(t, fake, h, "AAPL") // 2
+	fake.Next(t)
+	fake.Next(t)
+	wantState(t, events, alpaca.StreamConnected)
+
+	s.SubscribeBars([]string{"MSFT"}) // 2 + 3 = 5: fits
+	wantBarsAction(t, fake.Next(t), "subscribe", "MSFT")
+	s.SubscribeBars([]string{"NVDA"}) // 8: refused
+	wantBarsAction(t, fake.Next(t), "subscribe", "NVDA")
+
+	e := next(t, events)
+	if e.kind != "barsRejected" || !slices.Equal(e.symbols, []string{"NVDA"}) || e.reason != alpaca.RejectLimit {
+		t.Fatalf("got %+v, want NVDA's candles rejected over the limit", e)
+	}
+	if got := fake.SubscribedBars(); !slices.Equal(got, []string{"MSFT"}) {
+		t.Errorf("bars = %v, want [MSFT]", got)
+	}
+	if got := fake.Subscribed(); !slices.Equal(got, []string{"AAPL"}) {
+		t.Errorf("trades = %v, want [AAPL]", got)
+	}
+}
+
+// R5: error 400 to a bars subscribe rejects that request's symbols as invalid.
+func TestStream_Error400OnBarsRejectsRequest(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	h, events := newBarHandler(t)
+	s := startReal(t, fake, h, "AAPL")
+	fake.Next(t)
+	fake.Next(t)
+	wantState(t, events, alpaca.StreamConnected)
+
+	fake.FailNextSubscribe(400)
+	s.SubscribeBars([]string{"Y", "X"})
+	wantBarsAction(t, fake.Next(t), "subscribe", "X", "Y")
+	e := next(t, events)
+	if e.kind != "barsRejected" || !slices.Equal(e.symbols, []string{"X", "Y"}) || e.reason != alpaca.RejectInvalid {
+		t.Fatalf("got %+v, want X and Y's candles rejected as invalid", e)
+	}
+}
+
+// Spec edge case, R5: after a drop, the new session resubscribes both groups, and reports
+// connected only once both are confirmed.
+func TestStream_ReconnectRestoresBothGroups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, events := newBarHandler(t)
+		d := newDialer()
+		c := newFakeConn()
+		d.results <- c
+		s := startFake(t, d, h)
+		s.Subscribe([]string{"AAPL"})
+		s.SubscribeBars([]string{"TSLA"})
+		connect(t, c)
+		c.send(subReply(`["AAPL"]`, `[]`))
+		c.sent()
+		c.send(subReply(`["AAPL"]`, `["TSLA"]`))
+		c.sent()
+		if e := <-events; e.kind != "state" || e.state != alpaca.StreamConnected {
+			t.Fatalf("got %+v, want connected", e)
+		}
+
+		c2 := newFakeConn()
+		d.results <- c2
+		_ = c.Close()
+		time.Sleep(time.Second) // the first retry waits under 1 s
+		synctest.Wait()
+		if e := <-events; e.kind != "state" || e.state != alpaca.StreamReconnecting {
+			t.Fatalf("got %+v, want reconnecting", e)
+		}
+
+		wantSent(t, connect(t, c2), `{"action":"subscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		c2.send(subReply(`["AAPL"]`, `[]`))
+		wantSent(t, c2.sent(), `{"action":"subscribe","bars":["TSLA"],"updatedBars":["TSLA"],"dailyBars":["TSLA"]}`)
+		select {
+		case e := <-events:
+			t.Fatalf("got %+v before the bars reply, want nothing", e)
+		default:
+		}
+		c2.send(subReply(`["AAPL"]`, `["TSLA"]`))
+		synctest.Wait()
+		if e := <-events; e.kind != "state" || e.state != alpaca.StreamConnected {
+			t.Fatalf("got %+v, want connected after both groups", e)
 		}
 	})
 }

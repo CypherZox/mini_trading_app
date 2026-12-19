@@ -196,3 +196,18 @@ func TestResolve_ExplicitWindows(t *testing.T) {
 			time.Time{}, time.Time{}, bars.ErrWindowTooLarge},
 	})
 }
+
+// Feature 006 FR-041: one-minute windows round to the minute and are capped at 2,000 bars.
+func TestResolve_OneMinuteWindows(t *testing.T) {
+	now := utc(2026, 12, 21, 15, 0)
+	base := utc(2026, 12, 21, 12, 0)
+	sec := func(t time.Time, s int) time.Time { return t.Add(time.Duration(s) * time.Second) }
+	runResolve(t, []resolveCase{
+		{"rounded to the minute", explicit(bars.Res1Min, sec(utc(2026, 12, 16, 14, 2), 30), sec(utc(2026, 12, 16, 15, 58), 10)), bars.Stock, now,
+			utc(2026, 12, 16, 14, 2), utc(2026, 12, 16, 15, 59), nil},
+		{"exactly 2,000 minutes", explicit(bars.Res1Min, base.Add(-2000*time.Minute), base), bars.Crypto, now,
+			base.Add(-2000 * time.Minute), base, nil},
+		{"2,001 minutes", explicit(bars.Res1Min, base.Add(-2001*time.Minute), base), bars.Crypto, now,
+			time.Time{}, time.Time{}, bars.ErrWindowTooLarge},
+	})
+}

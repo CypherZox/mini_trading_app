@@ -1,7 +1,7 @@
-# Specification Quality Checklist: Live Quotes for the Most Active US Stocks
+# Specification Quality Checklist: Live Candles and Upstream Capacity
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
-**Created**: 2026-12-17
+**Created**: 2026-12-19 (second version of the spec)
 **Feature**: [spec.md](../spec.md)
 
 ## Content Quality
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- The four open items all depend on the three markers: FR-002 (eligible securities), FR-003 (list changes during the day) and FR-015 (subscribable symbols).
-- `/v1/stream` and the architecture spec are named only in the quoted input and under Dependencies, to identify what must exist first.
-- Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`
+- The first version's open question (how prices and candles share the provider limit) is answered by the request: one count of subscriptions, 2 per price symbol and 3 per candle symbol, at most 30 (FR-010 to FR-016).
+- Units (Unix seconds) and the reuse of feature 001's errors are existing, client-visible contract terms, not implementation choices.
+- The existing plan, research, data model, quickstart and contract edits in this folder were written for the first version. They already use the same shared count, but must be checked against this version before `/speckit-tasks`, notably FR-030 (no fixed cap on waiting candles) and FR-011 (accepting the symbols that fit, in listed order).

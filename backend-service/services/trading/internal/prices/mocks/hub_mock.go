@@ -159,6 +159,20 @@ func (mr *MockHubMockRecorder) Publish(q any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Publish", reflect.TypeOf((*MockHub)(nil).Publish), q)
 }
 
+// PublishBar mocks base method.
+func (m *MockHub) PublishBar(b prices.Bar) int {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishBar", b)
+	ret0, _ := ret[0].(int)
+	return ret0
+}
+
+// PublishBar indicates an expected call of PublishBar.
+func (mr *MockHubMockRecorder) PublishBar(b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishBar", reflect.TypeOf((*MockHub)(nil).PublishBar), b)
+}
+
 // Ready mocks base method.
 func (m *MockHub) Ready(clientID uint64) {
 	m.ctrl.T.Helper()
@@ -195,6 +209,18 @@ func (m *MockHub) Remove(clientID uint64) {
 func (mr *MockHubMockRecorder) Remove(clientID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Remove", reflect.TypeOf((*MockHub)(nil).Remove), clientID)
+}
+
+// SendChannelError mocks base method.
+func (m *MockHub) SendChannelError(clientID uint64, code string, symbols []string, ch prices.Channel) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SendChannelError", clientID, code, symbols, ch)
+}
+
+// SendChannelError indicates an expected call of SendChannelError.
+func (mr *MockHubMockRecorder) SendChannelError(clientID, code, symbols, ch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SendChannelError", reflect.TypeOf((*MockHub)(nil).SendChannelError), clientID, code, symbols, ch)
 }
 
 // SendError mocks base method.
@@ -245,6 +271,18 @@ func (mr *MockHubMockRecorder) Track(clientID, symbols any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Track", reflect.TypeOf((*MockHub)(nil).Track), clientID, symbols)
 }
 
+// TrackBars mocks base method.
+func (m *MockHub) TrackBars(clientID uint64, symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "TrackBars", clientID, symbols)
+}
+
+// TrackBars indicates an expected call of TrackBars.
+func (mr *MockHubMockRecorder) TrackBars(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TrackBars", reflect.TypeOf((*MockHub)(nil).TrackBars), clientID, symbols)
+}
+
 // Unavailable mocks base method.
 func (m *MockHub) Unavailable(symbols []string) {
 	m.ctrl.T.Helper()
@@ -267,4 +305,16 @@ func (m *MockHub) Untrack(clientID uint64, symbols []string) {
 func (mr *MockHubMockRecorder) Untrack(clientID, symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Untrack", reflect.TypeOf((*MockHub)(nil).Untrack), clientID, symbols)
+}
+
+// UntrackBars mocks base method.
+func (m *MockHub) UntrackBars(clientID uint64, symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UntrackBars", clientID, symbols)
+}
+
+// UntrackBars indicates an expected call of UntrackBars.
+func (mr *MockHubMockRecorder) UntrackBars(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UntrackBars", reflect.TypeOf((*MockHub)(nil).UntrackBars), clientID, symbols)
 }

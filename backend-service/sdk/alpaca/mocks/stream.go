@@ -89,6 +89,54 @@ func (mr *MockStreamHandlerMockRecorder) OnTrade(symbol, t any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnTrade", reflect.TypeOf((*MockStreamHandler)(nil).OnTrade), symbol, t)
 }
 
+// MockBarHandler is a mock of BarHandler interface.
+type MockBarHandler struct {
+	ctrl     *gomock.Controller
+	recorder *MockBarHandlerMockRecorder
+	isgomock struct{}
+}
+
+// MockBarHandlerMockRecorder is the mock recorder for MockBarHandler.
+type MockBarHandlerMockRecorder struct {
+	mock *MockBarHandler
+}
+
+// NewMockBarHandler creates a new mock instance.
+func NewMockBarHandler(ctrl *gomock.Controller) *MockBarHandler {
+	mock := &MockBarHandler{ctrl: ctrl}
+	mock.recorder = &MockBarHandlerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockBarHandler) EXPECT() *MockBarHandlerMockRecorder {
+	return m.recorder
+}
+
+// OnBar mocks base method.
+func (m *MockBarHandler) OnBar(symbol string, kind alpaca.BarKind, b alpaca.Bar) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "OnBar", symbol, kind, b)
+}
+
+// OnBar indicates an expected call of OnBar.
+func (mr *MockBarHandlerMockRecorder) OnBar(symbol, kind, b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnBar", reflect.TypeOf((*MockBarHandler)(nil).OnBar), symbol, kind, b)
+}
+
+// OnBarsRejected mocks base method.
+func (m *MockBarHandler) OnBarsRejected(symbols []string, reason alpaca.RejectReason) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "OnBarsRejected", symbols, reason)
+}
+
+// OnBarsRejected indicates an expected call of OnBarsRejected.
+func (mr *MockBarHandlerMockRecorder) OnBarsRejected(symbols, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnBarsRejected", reflect.TypeOf((*MockBarHandler)(nil).OnBarsRejected), symbols, reason)
+}
+
 // MockStream is a mock of Stream interface.
 type MockStream struct {
 	ctrl     *gomock.Controller
@@ -139,6 +187,18 @@ func (mr *MockStreamMockRecorder) Subscribe(symbols any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Subscribe", reflect.TypeOf((*MockStream)(nil).Subscribe), symbols)
 }
 
+// SubscribeBars mocks base method.
+func (m *MockStream) SubscribeBars(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SubscribeBars", symbols)
+}
+
+// SubscribeBars indicates an expected call of SubscribeBars.
+func (mr *MockStreamMockRecorder) SubscribeBars(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeBars", reflect.TypeOf((*MockStream)(nil).SubscribeBars), symbols)
+}
+
 // Unsubscribe mocks base method.
 func (m *MockStream) Unsubscribe(symbols []string) {
 	m.ctrl.T.Helper()
@@ -149,4 +209,16 @@ func (m *MockStream) Unsubscribe(symbols []string) {
 func (mr *MockStreamMockRecorder) Unsubscribe(symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unsubscribe", reflect.TypeOf((*MockStream)(nil).Unsubscribe), symbols)
+}
+
+// UnsubscribeBars mocks base method.
+func (m *MockStream) UnsubscribeBars(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UnsubscribeBars", symbols)
+}
+
+// UnsubscribeBars indicates an expected call of UnsubscribeBars.
+func (mr *MockStreamMockRecorder) UnsubscribeBars(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeBars", reflect.TypeOf((*MockStream)(nil).UnsubscribeBars), symbols)
 }

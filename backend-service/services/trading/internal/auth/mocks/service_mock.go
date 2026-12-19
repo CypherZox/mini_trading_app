@@ -56,6 +56,20 @@ func (mr *MockServiceMockRecorder) Guest(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Guest", reflect.TypeOf((*MockService)(nil).Guest), ctx)
 }
 
+// Logout mocks base method.
+func (m *MockService) Logout(ctx context.Context, refreshToken string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Logout", ctx, refreshToken)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Logout indicates an expected call of Logout.
+func (mr *MockServiceMockRecorder) Logout(ctx, refreshToken any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Logout", reflect.TypeOf((*MockService)(nil).Logout), ctx, refreshToken)
+}
+
 // Refresh mocks base method.
 func (m *MockService) Refresh(ctx context.Context, refreshToken string) (auth.TokenPair, error) {
 	m.ctrl.T.Helper()

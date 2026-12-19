@@ -16,6 +16,9 @@ type Repository interface {
 	// Want and Unwant change the upstream subscriptions; they return at once.
 	Want(symbols []string)
 	Unwant(symbols []string)
+	// WantBars and UnwantBars do the same for the bars group (feature 006).
+	WantBars(symbols []string)
+	UnwantBars(symbols []string)
 }
 
 type repository struct {
@@ -50,5 +53,7 @@ func (r *repository) Snapshots(ctx context.Context, symbols []string) (map[strin
 	return out, nil
 }
 
-func (r *repository) Want(symbols []string)   { r.stream.Subscribe(symbols) }
-func (r *repository) Unwant(symbols []string) { r.stream.Unsubscribe(symbols) }
+func (r *repository) Want(symbols []string)       { r.stream.Subscribe(symbols) }
+func (r *repository) Unwant(symbols []string)     { r.stream.Unsubscribe(symbols) }
+func (r *repository) WantBars(symbols []string)   { r.stream.SubscribeBars(symbols) }
+func (r *repository) UnwantBars(symbols []string) { r.stream.UnsubscribeBars(symbols) }

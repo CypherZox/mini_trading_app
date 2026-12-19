@@ -25,11 +25,14 @@ const waitTimeout = 5 * time.Second
 // Action is one message the fake received. Key and Secret are "[set]" or "[empty]", never the
 // values.
 type Action struct {
-	Action string
-	Key    string
-	Secret string
-	Trades []string
-	Quotes []string
+	Action      string
+	Key         string
+	Secret      string
+	Trades      []string
+	Quotes      []string
+	Bars        []string
+	UpdatedBars []string
+	DailyBars   []string
 }
 
 // Stream is a fake of Alpaca's market data WebSocket. It sends "connected", answers "auth"
@@ -47,9 +50,12 @@ type Stream struct {
 	authErrN    int             // for this many more auths
 	nextSubErr  int             // answer the next subscribe with this error code
 	leaveOut    map[string]bool // symbols left out of subscribe replies
-	limit       int             // max trades+quotes subscriptions; 0 means none
+	limit       int             // max subscriptions over every channel; 0 means none
 	trades      []string
 	quotes      []string
+	bars        []string
+	updatedBars []string
+	dailyBars   []string
 	connChanged chan struct{}
 }
 
@@ -85,7 +91,8 @@ func (s *Stream) LeaveOut(symbols ...string) {
 	}
 }
 
-// SetLimit refuses with 405 any subscribe that would take trades+quotes subscriptions past n.
+// SetLimit refuses with 405 any subscribe that would take the subscriptions past n, counted
+// per symbol per channel over trades, quotes, bars, updatedBars and dailyBars.
 func (s *Stream) SetLimit(n int) { s.mu.Lock(); s.limit = n; s.mu.Unlock() }
 
 // Connections is how many connections the fake has accepted so far.
@@ -96,6 +103,20 @@ func (s *Stream) Subscribed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.trades)
+}
+
+// SubscribedBars returns the current bars list, sorted.
+func (s *Stream) SubscribedBars() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.bars)
+}
+
+// SubscribedAll returns the current updatedBars and dailyBars lists, sorted.
+func (s *Stream) SubscribedAll() (updatedBars, dailyBars []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.updatedBars), slices.Clone(s.dailyBars)
 }
 
 // Next waits for the next action the fake receives.
@@ -170,7 +191,7 @@ func (s *Stream) serve(w http.ResponseWriter, r *http.Request) {
 	s.conns++
 	s.current = c
 	// A new connection starts with no subscriptions, as on Alpaca.
-	s.trades, s.quotes = nil, nil
+	s.trades, s.quotes, s.bars, s.updatedBars, s.dailyBars = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 	select {
 	case s.connChanged <- struct{}{}:
@@ -187,11 +208,14 @@ func (s *Stream) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var msg struct {
-			Action string   `json:"action"`
-			Key    string   `json:"key"`
-			Secret string   `json:"secret"`
-			Trades []string `json:"trades"`
-			Quotes []string `json:"quotes"`
+			Action      string   `json:"action"`
+			Key         string   `json:"key"`
+			Secret      string   `json:"secret"`
+			Trades      []string `json:"trades"`
+			Quotes      []string `json:"quotes"`
+			Bars        []string `json:"bars"`
+			UpdatedBars []string `json:"updatedBars"`
+			DailyBars   []string `json:"dailyBars"`
 		}
 		if err := json.Unmarshal(data, &msg); err != nil {
 			_ = s.write(ctx, c, `[{"T":"error","code":400,"msg":"invalid syntax"}]`)
@@ -208,7 +232,8 @@ func (s *Stream) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.Unlock()
 		}
-		s.actions <- Action{Action: msg.Action, Key: mask(msg.Key), Secret: mask(msg.Secret), Trades: msg.Trades, Quotes: msg.Quotes}
+		s.actions <- Action{Action: msg.Action, Key: mask(msg.Key), Secret: mask(msg.Secret), Trades: msg.Trades, Quotes: msg.Quotes,
+			Bars: msg.Bars, UpdatedBars: msg.UpdatedBars, DailyBars: msg.DailyBars}
 
 		switch msg.Action {
 		case "auth":
@@ -220,15 +245,16 @@ func (s *Stream) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "subscribe", "unsubscribe":
-			if s.write(ctx, c, s.apply(msg.Action, msg.Trades, msg.Quotes)) != nil {
+			if s.write(ctx, c, s.apply(msg.Action, [5][]string{msg.Trades, msg.Quotes, msg.Bars, msg.UpdatedBars, msg.DailyBars})) != nil {
 				return
 			}
 		}
 	}
 }
 
-// apply changes the subscription lists and returns the reply frame.
-func (s *Stream) apply(action string, trades, quotes []string) string {
+// apply changes the subscription lists (trades, quotes, bars, updatedBars, dailyBars, in
+// that order) and returns the reply frame.
+func (s *Stream) apply(action string, req [5][]string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if action == "subscribe" && s.nextSubErr != 0 {
@@ -236,20 +262,26 @@ func (s *Stream) apply(action string, trades, quotes []string) string {
 		s.nextSubErr = 0
 		return fmt.Sprintf(`[{"T":"error","code":%d,"msg":"refused"}]`, code)
 	}
-	newTrades, newQuotes := s.trades, s.quotes
-	if action == "subscribe" {
-		newTrades = s.add(newTrades, trades)
-		newQuotes = s.add(newQuotes, quotes)
-		if s.limit > 0 && len(newTrades)+len(newQuotes) > s.limit {
-			return `[{"T":"error","code":405,"msg":"symbol limit exceeded"}]`
+	lists := [5]*[]string{&s.trades, &s.quotes, &s.bars, &s.updatedBars, &s.dailyBars}
+	var next [5][]string
+	total := 0
+	for i, l := range lists {
+		if action == "subscribe" {
+			next[i] = s.add(*l, req[i])
+		} else {
+			next[i] = slices.DeleteFunc(slices.Clone(*l), func(x string) bool { return slices.Contains(req[i], x) })
 		}
-	} else {
-		newTrades = slices.DeleteFunc(slices.Clone(newTrades), func(x string) bool { return slices.Contains(trades, x) })
-		newQuotes = slices.DeleteFunc(slices.Clone(newQuotes), func(x string) bool { return slices.Contains(quotes, x) })
+		total += len(next[i])
 	}
-	s.trades, s.quotes = newTrades, newQuotes
+	if action == "subscribe" && s.limit > 0 && total > s.limit {
+		return `[{"T":"error","code":405,"msg":"symbol limit exceeded"}]`
+	}
+	for i, l := range lists {
+		*l = next[i]
+	}
 	reply, _ := json.Marshal([]any{map[string]any{
-		"T": "subscription", "trades": nonNil(s.trades), "quotes": nonNil(s.quotes), "bars": []string{},
+		"T": "subscription", "trades": nonNil(s.trades), "quotes": nonNil(s.quotes), "bars": nonNil(s.bars),
+		"updatedBars": nonNil(s.updatedBars), "dailyBars": nonNil(s.dailyBars),
 	}})
 	return string(reply)
 }

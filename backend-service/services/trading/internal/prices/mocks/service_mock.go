@@ -53,6 +53,18 @@ func (mr *MockServiceMockRecorder) Apply(t any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Apply", reflect.TypeOf((*MockService)(nil).Apply), t)
 }
 
+// ApplyBar mocks base method.
+func (m *MockService) ApplyBar(b prices.Bar) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ApplyBar", b)
+}
+
+// ApplyBar indicates an expected call of ApplyBar.
+func (mr *MockServiceMockRecorder) ApplyBar(b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApplyBar", reflect.TypeOf((*MockService)(nil).ApplyBar), b)
+}
+
 // ApplyQuote mocks base method.
 func (m *MockService) ApplyQuote(q prices.QuoteTick) {
 	m.ctrl.T.Helper()
@@ -127,6 +139,20 @@ func (mr *MockServiceMockRecorder) Subscribe(clientID, symbols any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Subscribe", reflect.TypeOf((*MockService)(nil).Subscribe), clientID, symbols)
 }
 
+// SubscribeBars mocks base method.
+func (m *MockService) SubscribeBars(clientID uint64, symbols []string) []string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubscribeBars", clientID, symbols)
+	ret0, _ := ret[0].([]string)
+	return ret0
+}
+
+// SubscribeBars indicates an expected call of SubscribeBars.
+func (mr *MockServiceMockRecorder) SubscribeBars(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeBars", reflect.TypeOf((*MockService)(nil).SubscribeBars), clientID, symbols)
+}
+
 // TakeStats mocks base method.
 func (m *MockService) TakeStats() prices.Stats {
 	m.ctrl.T.Helper()
@@ -151,4 +177,16 @@ func (m *MockService) Unsubscribe(clientID uint64, symbols []string) {
 func (mr *MockServiceMockRecorder) Unsubscribe(clientID, symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unsubscribe", reflect.TypeOf((*MockService)(nil).Unsubscribe), clientID, symbols)
+}
+
+// UnsubscribeBars mocks base method.
+func (m *MockService) UnsubscribeBars(clientID uint64, symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UnsubscribeBars", clientID, symbols)
+}
+
+// UnsubscribeBars indicates an expected call of UnsubscribeBars.
+func (mr *MockServiceMockRecorder) UnsubscribeBars(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeBars", reflect.TypeOf((*MockService)(nil).UnsubscribeBars), clientID, symbols)
 }
