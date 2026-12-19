@@ -13,7 +13,7 @@ func (c *client) MostActives(ctx context.Context, by string, top int) (MostActiv
 	q.Set("top", strconv.Itoa(top))
 
 	var out MostActivesResponse
-	if err := c.get(ctx, "/v1beta1/screener/stocks/most-actives", q, &out); err != nil {
+	if err := c.get(ctx, c.cfg.DataURL, "/v1beta1/screener/stocks/most-actives", q, &out); err != nil {
 		return MostActivesResponse{}, err
 	}
 	return out, nil

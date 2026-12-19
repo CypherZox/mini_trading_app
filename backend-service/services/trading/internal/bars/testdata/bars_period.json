@@ -1,0 +1,12 @@
+{
+  "symbol": "AAPL",
+  "period": "1D",
+  "resolution": "5Min",
+  "from": 1797584400,
+  "to": 1797642000,
+  "hasMore": true,
+  "points": [
+    { "time": 1797584400, "open": 331.1, "high": 331.4, "low": 330.9, "close": 331.2, "volume": 1520, "tradeCount": 41, "vwap": 331.15 },
+    { "time": 1797584700, "open": 331.2, "high": 331.3, "low": 331, "close": 331, "volume": 0.5, "tradeCount": 2, "vwap": 331.1 }
+  ]
+}

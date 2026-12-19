@@ -1,0 +1,167 @@
+openapi: 3.1.0
+info:
+  title: Sarwa mini trading — price history
+  version: 0.1.0
+  description: >
+    Bars for one instrument, for the chart on the detail screen (feature 005).
+    Every response, errors included, carries `Cache-Control: no-store` and `X-Request-ID`.
+paths:
+  /v1/instruments/{symbol}/bars:
+    get:
+      summary: Price history for one instrument
+      description: >
+        Send exactly one of: `period`, or `resolution` + `from` + `to`.
+        The server decides whether the symbol is a US stock or a crypto pair.
+        Stock windows follow trading sessions (pre-market to after-hours); crypto windows are trailing.
+        The reported window is the one actually used, after moving and rounding to the resolution,
+        so its `to` can be up to one bar after the present moment.
+      security:
+        - bearer: []
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          description: 1 to 15 letters, digits, "." or "-"; case-insensitive. Crypto pairs without a separator, e.g. BTCUSD.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9.-]{1,15}$'
+          examples:
+            stock: { value: AAPL }
+            classShare: { value: BRK.B }
+            crypto: { value: BTCUSD }
+        - name: period
+          in: query
+          schema:
+            $ref: '#/components/schemas/Period'
+        - name: resolution
+          in: query
+          description: Required with from and to.
+          schema:
+            $ref: '#/components/schemas/Resolution'
+        - name: from
+          in: query
+          description: Window start, Unix seconds, inclusive. Required with resolution and to.
+          schema: { type: integer, format: int64 }
+        - name: to
+          in: query
+          description: Window end, Unix seconds, exclusive. At most 60 seconds in the future.
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Bars, oldest first. Empty when the symbol is unknown or nothing traded.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bars'
+              examples:
+                period:
+                  value:
+                    symbol: AAPL
+                    period: 1D
+                    resolution: 5Min
+                    from: 1797584400
+                    to: 1797642000
+                    hasMore: true
+                    points:
+                      - { time: 1797584400, open: 331.1, high: 331.4, low: 330.9, close: 331.2, volume: 1520, tradeCount: 41, vwap: 331.15 }
+                explicitEmpty:
+                  value:
+                    symbol: BTCUSD
+                    period: null
+                    resolution: 1Hour
+                    from: 1300000000
+                    to: 1302592000
+                    hasMore: false
+                    points: []
+        '400':
+          description: Invalid request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalid_symbol: { value: { error: { code: invalid_symbol, message: 'Use 1 to 15 letters, digits, "." or "-".', requestId: 5GQ3 } } }
+                invalid_query: { value: { error: { code: invalid_query, message: 'Send either a period, or a resolution with from and to.', requestId: 5GQ3 } } }
+                invalid_period: { value: { error: { code: invalid_period, message: 'Use one of 1D, 1W, 1M, 3M, 1Y, 5Y.', requestId: 5GQ3 } } }
+                invalid_resolution: { value: { error: { code: invalid_resolution, message: 'Use one of 5Min, 30Min, 1Hour, 1Day, 1Week.', requestId: 5GQ3 } } }
+                invalid_window: { value: { error: { code: invalid_window, message: 'from and to must be Unix seconds, with from before to and to not in the future.', requestId: 5GQ3 } } }
+                window_too_large: { value: { error: { code: window_too_large, message: 'That window holds more than 2000 bars. Ask for a shorter window or a larger resolution.', requestId: 5GQ3 } } }
+        '401':
+          description: Missing or invalid access token.
+          headers:
+            WWW-Authenticate: { schema: { type: string, const: Bearer } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: Unexpected error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Market data is busy or unavailable and no kept copy exists.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                market_data_busy: { value: { error: { code: market_data_busy, message: 'Market data is busy. Try again in a moment.', requestId: 5GQ3 } } }
+                market_data_unavailable: { value: { error: { code: market_data_unavailable, message: "Couldn't load the chart. Try again.", requestId: 5GQ3 } } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  schemas:
+    Period:
+      type: string
+      enum: [1D, 1W, 1M, 3M, 1Y, 5Y]
+    Resolution:
+      type: string
+      enum: [5Min, 30Min, 1Hour, 1Day, 1Week]
+    Bars:
+      type: object
+      required: [symbol, period, resolution, from, to, hasMore, points]
+      additionalProperties: false
+      properties:
+        symbol: { type: string, description: Upper-cased, as requested. }
+        period:
+          description: The requested period, or null for an explicit window.
+          oneOf:
+            - $ref: '#/components/schemas/Period'
+            - type: 'null'
+        resolution: { $ref: '#/components/schemas/Resolution' }
+        from: { type: integer, format: int64, description: Window start used, Unix seconds, inclusive. }
+        to: { type: integer, format: int64, description: Window end used, Unix seconds, exclusive. }
+        hasMore: { type: boolean, description: True when this window returned bars, so an older window may hold more. }
+        points:
+          type: array
+          items: { $ref: '#/components/schemas/Point' }
+    Point:
+      type: object
+      required: [time, open, high, low, close, volume, tradeCount, vwap]
+      additionalProperties: false
+      properties:
+        time: { type: integer, format: int64, description: Bar start, Unix seconds. }
+        open: { type: number }
+        high: { type: number }
+        low: { type: number }
+        close: { type: number }
+        volume: { type: number, description: Fractional for crypto. }
+        tradeCount: { type: integer, format: int64 }
+        vwap: { type: number }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code:
+              type: string
+              enum: [invalid_symbol, invalid_query, invalid_period, invalid_resolution, invalid_window, window_too_large, unauthorized, market_data_busy, market_data_unavailable, internal]
+            message: { type: string }
+            requestId: { type: string }

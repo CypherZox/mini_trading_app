@@ -12,6 +12,7 @@ package mocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	alpaca "github.com/CypherZox/sarwa_mini_trading/backend-service/sdk/alpaca"
 	gomock "go.uber.org/mock/gomock"
@@ -41,6 +42,51 @@ func (m *MockClient) EXPECT() *MockClientMockRecorder {
 	return m.recorder
 }
 
+// Asset mocks base method.
+func (m *MockClient) Asset(ctx context.Context, symbol string) (alpaca.Asset, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Asset", ctx, symbol)
+	ret0, _ := ret[0].(alpaca.Asset)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Asset indicates an expected call of Asset.
+func (mr *MockClientMockRecorder) Asset(ctx, symbol any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Asset", reflect.TypeOf((*MockClient)(nil).Asset), ctx, symbol)
+}
+
+// Calendar mocks base method.
+func (m *MockClient) Calendar(ctx context.Context, start, end time.Time) ([]alpaca.CalendarDay, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Calendar", ctx, start, end)
+	ret0, _ := ret[0].([]alpaca.CalendarDay)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Calendar indicates an expected call of Calendar.
+func (mr *MockClientMockRecorder) Calendar(ctx, start, end any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Calendar", reflect.TypeOf((*MockClient)(nil).Calendar), ctx, start, end)
+}
+
+// CryptoBars mocks base method.
+func (m *MockClient) CryptoBars(ctx context.Context, a alpaca.Asset, timeframe string, start, end time.Time) ([]alpaca.Bar, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CryptoBars", ctx, a, timeframe, start, end)
+	ret0, _ := ret[0].([]alpaca.Bar)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CryptoBars indicates an expected call of CryptoBars.
+func (mr *MockClientMockRecorder) CryptoBars(ctx, a, timeframe, start, end any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CryptoBars", reflect.TypeOf((*MockClient)(nil).CryptoBars), ctx, a, timeframe, start, end)
+}
+
 // MostActives mocks base method.
 func (m *MockClient) MostActives(ctx context.Context, by string, top int) (alpaca.MostActivesResponse, error) {
 	m.ctrl.T.Helper()
@@ -54,4 +100,19 @@ func (m *MockClient) MostActives(ctx context.Context, by string, top int) (alpac
 func (mr *MockClientMockRecorder) MostActives(ctx, by, top any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MostActives", reflect.TypeOf((*MockClient)(nil).MostActives), ctx, by, top)
+}
+
+// StockBars mocks base method.
+func (m *MockClient) StockBars(ctx context.Context, a alpaca.Asset, timeframe string, start, end time.Time) ([]alpaca.Bar, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StockBars", ctx, a, timeframe, start, end)
+	ret0, _ := ret[0].([]alpaca.Bar)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StockBars indicates an expected call of StockBars.
+func (mr *MockClientMockRecorder) StockBars(ctx, a, timeframe, start, end any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StockBars", reflect.TypeOf((*MockClient)(nil).StockBars), ctx, a, timeframe, start, end)
 }

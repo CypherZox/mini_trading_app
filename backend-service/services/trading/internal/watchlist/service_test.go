@@ -26,31 +26,6 @@ func newService(t *testing.T) (watchlist.Service, *mocks.MockRepository) {
 	return watchlist.NewService(repo), repo
 }
 
-// FR-030, FR-031: format only, stored upper-case.
-func TestNormalizeSymbol(t *testing.T) {
-	valid := map[string]string{
-		"AAPL":                  "AAPL",
-		"brk.b":                 "BRK.B",
-		"BTC-USD":               "BTC-USD",
-		"a":                     "A",
-		strings.Repeat("x", 15): strings.Repeat("X", 15),
-	}
-	for in, want := range valid {
-		got, err := watchlist.NormalizeSymbol(in)
-		if err != nil || got != want {
-			t.Errorf("NormalizeSymbol(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-
-	invalid := []string{"", strings.Repeat("X", 16), "AA PL", "$AAPL", "/", "a/b", ".", "..", "ÄPPLE", "ß", "AA\tPL"}
-	for _, in := range invalid {
-		got, err := watchlist.NormalizeSymbol(in)
-		if !errors.Is(err, watchlist.ErrInvalidSymbol) || got != "" {
-			t.Errorf("NormalizeSymbol(%q) = %q, %v; want ErrInvalidSymbol", in, got, err)
-		}
-	}
-}
-
 // FR-001
 func TestListReturnsRepositoryItems(t *testing.T) {
 	svc, repo := newService(t)

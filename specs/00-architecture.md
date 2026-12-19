@@ -102,7 +102,7 @@ No token is bundled in the app. Each install gets its own at runtime.
 | `POST /v1/auth/refresh` | Yes | Postgres | Proposed |
 | `GET /v1/instruments` | Yes | Postgres watchlist + Alpaca screener; contract: [`002-home-list/contracts/instruments.openapi.yaml`](002-home-list/contracts/instruments.openapi.yaml) | Built |
 | `GET /v1/instruments/{symbol}` | Yes | Alpaca | Decided |
-| `GET /v1/instruments/{symbol}/bars?period=1D` | Yes | Alpaca bars | Decided |
+| `GET /v1/instruments/{symbol}/bars` | Yes | Alpaca assets, bars and calendar; contract: [`005-price-history/contracts/bars.openapi.yaml`](005-price-history/contracts/bars.openapi.yaml) | Built |
 | `GET /v1/watchlist` | Yes | Postgres; contract: [`004-watchlist/contracts/watchlist.openapi.yaml`](004-watchlist/contracts/watchlist.openapi.yaml) | Built |
 | `PUT /v1/watchlist/{symbol}` | Yes | Postgres; `400 invalid_symbol`, `409 watchlist_full` (at most 24) | Built |
 | `DELETE /v1/watchlist/{symbol}` | Yes | Postgres; `400 invalid_symbol` | Built |
@@ -115,11 +115,11 @@ No token is bundled in the app. Each install gets its own at runtime.
 { "error": { "code": "rate_limited", "message": "Too many requests. Try again shortly.", "requestId": "5GQ3..." } }
 ```
 
-Clients branch on `code`, never on `message`. Watchlist codes (Built): `invalid_symbol` (400) and `watchlist_full` (409).
+Clients branch on `code`, never on `message`. Watchlist codes (Built): `invalid_symbol` (400) and `watchlist_full` (409). Bars codes (Built): `invalid_symbol`, `invalid_query`, `invalid_period`, `invalid_resolution`, `invalid_window`, `window_too_large` (400); `market_data_busy` and `market_data_unavailable` (503, with `Retry-After`).
 
-**Symbols (Proposed).** Alpaca writes crypto as `BTC/USD`, and a slash is awkward in URL paths. Our API uses `BTC-USD`, converted only inside `sdk/alpaca`. Stock tickers such as `BRK.B` are unchanged.
+**Symbols (Decided).** Crypto pairs use Alpaca's no-separator form (`BTCUSD`), so no slash ever appears in a URL path. The server asks Alpaca's assets endpoint whether a symbol is a stock or crypto; the asset's own pair name (`BTC/USD`) is used only inside `sdk/alpaca` for crypto bars. Stock tickers such as `BRK.B` are unchanged.
 
-**Chart periods (Proposed).**
+**Chart periods (Decided).** Send a `period`, or a `resolution` with `from` and `to` (Unix seconds) to scroll back. See [`005-price-history/research.md`](005-price-history/research.md) R3–R8.
 
 | Period | Alpaca timeframe |
 |---|---|
@@ -135,11 +135,17 @@ Stock requests always send:
 - `adjustment=split`. The default is `raw`, which shows a stock split as a price crash on long charts.
 - An explicit `start`. The default is the current day, which is empty before the market opens; 1D shows the last session.
 
-Responses are paginated, so follow `next_page_token` until it is null.
+Responses are paginated, so follow `next_page_token` until it is null (at most 10 pages).
+
+- Stock 1D is the latest session that has started, pre-market to after-hours; 1W the five latest. Sessions come from the exchange calendar, so weekends, holidays and early closes are handled. Crypto 1D and 1W are the trailing 24 hours and 7 days.
+- 1M, 3M, 1Y and 5Y are trailing calendar months.
+- An explicit stock window that lies entirely in a closed period moves back to end when the previous session ends, keeping its length. Crypto windows never move.
+- Windows are rounded out to whole bars: stock days and weeks on New York midnight (weeks from Monday), crypto on UTC midnight. The response reports the window actually used.
+- A window over 2,000 bars is refused. Results are kept in memory for 1 hour per symbol, resolution and window; on an Alpaca failure a kept copy is served.
 
 ### 6.1 Alpaca endpoints
 
-Two hosts: market data is on `data.alpaca.markets`, and assets and the clock are on the trading host (`paper-api.alpaca.markets` for paper keys).
+Two hosts: market data is on `data.alpaca.markets` (`ALPACA_DATA_URL`), and assets, the clock and the calendar are on the trading host (`ALPACA_TRADING_URL`, default `paper-api.alpaca.markets` for paper keys).
 
 | Need | Stocks | Crypto |
 |---|---|---|
@@ -147,12 +153,17 @@ Two hosts: market data is on `data.alpaca.markets`, and assets and the clock are
 | Market open or closed | `GET /v2/clock` | always open |
 | Price, previous close | `GET /v2/stocks/snapshots` | `GET /v1beta3/crypto/us/snapshots` |
 | History | `GET /v2/stocks/bars` | `GET /v1beta3/crypto/us/bars` |
+| Trading sessions | `GET /v3/calendar/XNYS` | n/a |
 | Live | `/v2/iex` stream | `/v1beta3/crypto/us` stream |
 | Most active (home list) | `GET /v1beta1/screener/stocks/most-actives?by=volume&top=24` | n/a |
 
 - The free plan allows 200 historical calls a minute across all users, so the backend caches responses.
 - Stock snapshots are keyed by symbol at the top level. Crypto snapshots are nested under `snapshots`.
 - Asset names are formal (`Apple Inc. Common Stock`), so our instrument list holds its own display names.
+- The assets endpoint accepts `BTCUSD` and answers with `symbol: "BTC/USD"`; crypto bars accept only `BTC/USD`. Crypto bars need the API keys too.
+- Bars `end` is inclusive, so the backend drops a bar starting exactly at the window's end.
+- A 429 carries `X-RateLimit-Reset` (Unix seconds), not `Retry-After`.
+- The v3 calendar always has `date`, `core_start` and `core_end`; pre-market and after-hours times can be missing, in which case the core times are used.
 
 ## 7. Live prices
 
@@ -258,7 +269,7 @@ The composite key makes adding the same symbol twice harmless.
 
 ## 12. Configuration
 
-**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`.
+**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`.
 **Next:** database URL, token signing key.
 
 Secrets live only in the backend's environment. Anything named `EXPO_PUBLIC_*` ships in the app and is public.

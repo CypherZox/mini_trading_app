@@ -26,6 +26,8 @@ type Config struct {
 	AlpacaAPIKey    string
 	AlpacaSecretKey string
 	AlpacaDataURL   string
+	// AlpacaTradingURL hosts assets and the market calendar (paper or live).
+	AlpacaTradingURL string
 
 	DatabaseURL string
 
@@ -68,6 +70,7 @@ func Load() (Config, error) {
 		AlpacaAPIKey:       alpacaKey,
 		AlpacaSecretKey:    alpacaSecret,
 		AlpacaDataURL:      str("ALPACA_DATA_URL", "https://data.alpaca.markets"),
+		AlpacaTradingURL:   str("ALPACA_TRADING_URL", "https://paper-api.alpaca.markets"),
 
 		DatabaseURL:          databaseURL,
 		JWTSigningKey:        signingKey,

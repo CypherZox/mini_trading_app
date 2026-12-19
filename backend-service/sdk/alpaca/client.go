@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,20 +18,31 @@ import (
 const defaultTimeout = 5 * time.Second
 
 type Config struct {
-	DataURL   string // e.g. https://data.alpaca.markets
-	APIKey    string
-	SecretKey string
-	Timeout   time.Duration // defaults to 5s
+	DataURL    string // e.g. https://data.alpaca.markets
+	TradingURL string // e.g. https://paper-api.alpaca.markets (assets, calendar)
+	APIKey     string
+	SecretKey  string
+	Timeout    time.Duration // defaults to 5s
 }
 
 type Client interface {
 	MostActives(ctx context.Context, by string, top int) (MostActivesResponse, error)
+	// Asset looks a symbol up on the trading host; ErrNotFound when unknown.
+	Asset(ctx context.Context, symbol string) (Asset, error)
+	// StockBars and CryptoBars return bars for an Asset from Asset, oldest first; end is
+	// inclusive. ErrPageLimit comes with the bars read when there are too many pages.
+	StockBars(ctx context.Context, a Asset, timeframe string, start, end time.Time) ([]Bar, error)
+	CryptoBars(ctx context.Context, a Asset, timeframe string, start, end time.Time) ([]Bar, error)
+	// Calendar returns NYSE trading days from start to end, dates inclusive.
+	Calendar(ctx context.Context, start, end time.Time) ([]CalendarDay, error)
 }
 
 // APIError is a non-2xx response. It holds no response text, so it is safe to log.
 type APIError struct {
 	Status int
 	Code   string // Alpaca's "code" field, when the body has one
+	// RetryAfter is how long Alpaca asked us to wait (429s); 0 when it didn't say.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -50,12 +62,14 @@ func NewClient(cfg Config) Client {
 		cfg.Timeout = defaultTimeout
 	}
 	cfg.DataURL = strings.TrimRight(cfg.DataURL, "/")
+	cfg.TradingURL = strings.TrimRight(cfg.TradingURL, "/")
 	return &client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}}
 }
 
-// get sends an authenticated GET to the data host and decodes a 2xx JSON body into out.
-func (c *client) get(ctx context.Context, path string, query url.Values, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.DataURL+path+"?"+query.Encode(), nil)
+// get sends an authenticated GET to base (the data or trading host) and decodes a 2xx JSON
+// body into out.
+func (c *client) get(ctx context.Context, base, path string, query url.Values, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return fmt.Errorf("alpaca: build request %s: %w", path, err)
 	}
@@ -71,7 +85,11 @@ func (c *client) get(ctx context.Context, path string, query url.Values, out any
 	defer res.Body.Close()
 
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return &APIError{Status: res.StatusCode, Code: errorCode(res.Body)}
+		return &APIError{
+			Status:     res.StatusCode,
+			Code:       errorCode(res.Body),
+			RetryAfter: retryAfter(res.Header, time.Now()),
+		}
 	}
 	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
 		return fmt.Errorf("alpaca: decode %s: %w", path, err)
@@ -88,4 +106,20 @@ func errorCode(body io.Reader) string {
 		return ""
 	}
 	return strings.Trim(string(v.Code), `"`)
+}
+
+const maxRetryAfter = 60 * time.Second
+
+// retryAfter reads Retry-After (seconds) or, failing that, X-RateLimit-Reset (a Unix time,
+// which is what Alpaca documents), clamped to 1–60 s. It returns 0 when neither is usable.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	var d time.Duration
+	if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil {
+		d = time.Duration(secs) * time.Second
+	} else if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		d = time.Unix(reset, 0).Sub(now)
+	} else {
+		return 0
+	}
+	return min(max(d, time.Second), maxRetryAfter)
 }

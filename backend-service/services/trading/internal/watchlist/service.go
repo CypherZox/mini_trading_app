@@ -4,21 +4,9 @@ package watchlist
 
 import (
 	"context"
-	"regexp"
-	"strings"
+
+	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/symbol"
 )
-
-// symbolPattern is checked on the raw input, before upper-casing, so non-ASCII letters are
-// refused instead of being changed by Unicode case rules (research R5).
-var symbolPattern = regexp.MustCompile(`^[A-Za-z0-9.-]{1,15}$`)
-
-// NormalizeSymbol checks a symbol's format and returns it upper-case (FR-030, FR-031).
-func NormalizeSymbol(s string) (string, error) {
-	if !symbolPattern.MatchString(s) || strings.Trim(s, ".") == "" {
-		return "", ErrInvalidSymbol
-	}
-	return strings.ToUpper(s), nil
-}
 
 // Service holds the watchlist's rules. Every method takes the user from the verified token.
 type Service interface {
@@ -46,23 +34,23 @@ func (s *service) List(ctx context.Context, userID string) ([]Item, error) {
 	return s.repo.List(ctx, userID)
 }
 
-func (s *service) Add(ctx context.Context, userID, symbol string) ([]Item, error) {
-	symbol, err := NormalizeSymbol(symbol)
+func (s *service) Add(ctx context.Context, userID, raw string) ([]Item, error) {
+	sym, err := symbol.Normalize(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.Add(ctx, userID, symbol, MaxItems); err != nil {
+	if err := s.repo.Add(ctx, userID, sym, MaxItems); err != nil {
 		return nil, err
 	}
 	return s.repo.List(ctx, userID)
 }
 
-func (s *service) Remove(ctx context.Context, userID, symbol string) ([]Item, error) {
-	symbol, err := NormalizeSymbol(symbol)
+func (s *service) Remove(ctx context.Context, userID, raw string) ([]Item, error) {
+	sym, err := symbol.Normalize(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.Remove(ctx, userID, symbol); err != nil {
+	if err := s.repo.Remove(ctx, userID, sym); err != nil {
 		return nil, err
 	}
 	return s.repo.List(ctx, userID)

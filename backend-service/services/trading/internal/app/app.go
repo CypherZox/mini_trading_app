@@ -9,6 +9,7 @@ import (
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/pkg/postgres"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/sdk/alpaca"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/auth"
+	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/bars"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/config"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/health"
 	"github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/instruments"
@@ -31,9 +32,10 @@ func New() *fx.App {
 			func(t auth.TokenIssuer) middleware.Verifier { return t },
 			func(cfg config.Config) alpaca.Client {
 				return alpaca.NewClient(alpaca.Config{
-					DataURL:   cfg.AlpacaDataURL,
-					APIKey:    cfg.AlpacaAPIKey,
-					SecretKey: cfg.AlpacaSecretKey,
+					DataURL:    cfg.AlpacaDataURL,
+					TradingURL: cfg.AlpacaTradingURL,
+					APIKey:     cfg.AlpacaAPIKey,
+					SecretKey:  cfg.AlpacaSecretKey,
 				})
 			},
 			// The home list reads the watchlist through an interface it declares itself.
@@ -50,6 +52,7 @@ func New() *fx.App {
 		auth.Module,
 		watchlist.Module,
 		instruments.Module,
+		bars.Module,
 		// Invokes run in order, and so do the start hooks they add: the schema is
 		// up to date before the server accepts its first request.
 		fx.Invoke(runMigrations),
