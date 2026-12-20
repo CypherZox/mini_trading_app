@@ -14,6 +14,7 @@ export function useLatestWatchlistChange(symbol: InstrumentSymbol) {
       isAdd: options.mutationKey?.[1] === watchlistMutationKeys.add[1],
       isPending: state.status === 'pending',
       error: state.error,
+      submittedAt: state.submittedAt,
     }),
   });
   // Changes run in order, so if any is waiting, the newest is.

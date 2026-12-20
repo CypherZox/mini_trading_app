@@ -320,6 +320,30 @@ describe('recovering the true list', () => {
     expect(api.getWatchlist).toHaveBeenCalledTimes(1);
     expect(getInstruments).toHaveBeenCalledTimes(1);
   });
+
+  it('forgets a failed change after five minutes while its starter stays mounted', async () => {
+    jest.useFakeTimers();
+    const refused = failure({ status: 400, code: 'invalid_symbol' });
+    try {
+      const { api, result } = await setUp();
+      api.add.mockRejectedValueOnce(refused);
+
+      await act(async () => result.current.add.mutate(AAPL));
+      await waitFor(() => expect(result.current.aapl.error).toBe(refused));
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(4 * 60_000);
+      });
+      expect(result.current.aapl).toEqual({ isPending: false, error: refused });
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(2 * 60_000);
+      });
+      expect(result.current.aapl).toEqual({ isPending: false, error: null });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('outside the provider', () => {

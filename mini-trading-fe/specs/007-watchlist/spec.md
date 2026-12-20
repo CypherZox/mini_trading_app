@@ -61,6 +61,7 @@ The list becomes correct again when the app can't know what the backend holds.
 - Membership is undefined until the list has loaded, unless a change is waiting.
 - A change continues after the component that started it unmounts.
 - Adding a saved symbol or removing an absent one succeeds and returns the unchanged list.
+- A symbol's error stays until that symbol's next change, or five minutes, even if the component that started the change is still mounted.
 
 ## Requirements *(mandatory)*
 
