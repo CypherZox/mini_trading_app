@@ -25,6 +25,10 @@ In the output, you'll find options to open the app in a
 
 You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
+## Data layer
+
+Screens read data through hooks. See [docs/data-layer.md](docs/data-layer.md).
+
 ## Get a fresh project
 
 When you're ready, run:
