@@ -1,5 +1,6 @@
 import { createContext } from 'react';
 
+import type { HistoryApi } from '@/api/history/history-api';
 import type { InstrumentsApi } from '@/api/instruments/instruments-api';
 import type { WatchlistApi } from '@/api/watchlist/watchlist-api';
 import { useRequiredContext } from '@/providers/required-context';
@@ -7,6 +8,7 @@ import { useRequiredContext } from '@/providers/required-context';
 export interface FeatureApi {
   readonly instruments: InstrumentsApi;
   readonly watchlist: WatchlistApi;
+  readonly history: HistoryApi;
 }
 
 /** Its value must stay the same object for as long as the provider is mounted. */

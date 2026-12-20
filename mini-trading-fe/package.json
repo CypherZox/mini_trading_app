@@ -56,20 +56,6 @@
     "check:api": "node scripts/generate-api.mjs --check"
   },
   "private": true,
-  "jest": {
-    "preset": "jest-expo",
-    "setupFiles": [
-      "<rootDir>/test/setup/block-network.ts"
-    ],
-    "passWithNoTests": false,
-    "testPathIgnorePatterns": [
-      "/node_modules/",
-      "<rootDir>/example/"
-    ],
-    "modulePathIgnorePatterns": [
-      "<rootDir>/example/"
-    ]
-  },
   "overrides": {
     "openapi-typescript": {
       "typescript": "$typescript"

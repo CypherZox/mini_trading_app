@@ -11,6 +11,7 @@ async function unexpectedCall(): Promise<never> {
 const unusedApi: FeatureApi = {
   instruments: { getInstruments: unexpectedCall },
   watchlist: { getWatchlist: unexpectedCall, add: unexpectedCall, remove: unexpectedCall },
+  history: { getBars: unexpectedCall },
 };
 
 /** Provides the given APIs and a fresh cache. Calling an API that wasn't given fails. */
