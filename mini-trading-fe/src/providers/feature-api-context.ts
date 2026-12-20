@@ -1,9 +1,11 @@
 import { createContext, use } from 'react';
 
 import type { InstrumentsApi } from '@/api/instruments/instruments-api';
+import type { WatchlistApi } from '@/api/watchlist/watchlist-api';
 
 export interface FeatureApi {
   readonly instruments: InstrumentsApi;
+  readonly watchlist: WatchlistApi;
 }
 
 /** Its value must stay the same object for as long as the provider is mounted. */
