@@ -2,12 +2,14 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "types": ["jest"],
     "paths": {
-      "@/*": [
-        "./src/*"
-      ],
       "@/assets/*": [
         "./assets/*"
+      ],
+      "@/*": [
+        "./src/*"
       ]
     }
   },
@@ -17,5 +19,11 @@
     ".expo/types/**/*.ts",
     "expo-env.d.ts"
   ],
-  "noUncheckedIndexedAccess": true
+  "exclude": [
+    "node_modules",
+    "example",
+    "dist",
+    "android",
+    "ios"
+  ]
 }
