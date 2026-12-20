@@ -1,18 +1,16 @@
-import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
-import type { PropsWithChildren } from 'react';
 
 import { createInstrumentsApi } from '@/api/instruments/instruments-api';
 import { useInstrument } from '@/hooks/instruments/use-instrument';
 import { useInstrumentSymbols } from '@/hooks/instruments/use-instrument-symbols';
 import { useInstruments } from '@/hooks/instruments/use-instruments';
-import { FeatureApiContext } from '@/providers/feature-api-context';
 import { queryKeys } from '@/query/client/query-keys';
 import { jsonResponse, untilAborted, type FakeReply } from '@test/fakes/fake-fetch';
 import { errorResponses, instrumentsResponse } from '@test/fixtures/api-responses';
 import { symbol } from '@test/fixtures/domain';
 import { createTestApiClient } from '@test/helpers/api-client';
-import { createQueryWrapper, createTestQueryClient } from '@test/helpers/query';
+import { createFeatureWrapper } from '@test/helpers/feature-api';
+import { createQueryWrapper } from '@test/helpers/query';
 
 const [watched, active] = instrumentsResponse.items;
 const success = jsonResponse(200, instrumentsResponse);
@@ -20,15 +18,9 @@ const busy = jsonResponse(503, errorResponses.marketDataBusy);
 
 function setUp(...replies: readonly FakeReply[]) {
   const { client, calls } = createTestApiClient(...replies);
-  const featureApi = { instruments: createInstrumentsApi({ client }) };
-  const queryClient = createTestQueryClient();
-  function wrapper({ children }: PropsWithChildren) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <FeatureApiContext value={featureApi}>{children}</FeatureApiContext>
-      </QueryClientProvider>
-    );
-  }
+  const { queryClient, wrapper } = createFeatureWrapper({
+    instruments: createInstrumentsApi({ client }),
+  });
   const refetch = () =>
     act(() => queryClient.refetchQueries({ queryKey: queryKeys.instruments() }));
   return { wrapper, calls, refetch };
