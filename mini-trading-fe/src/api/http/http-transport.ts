@@ -1,5 +1,5 @@
 import { waitUnlessCancelled } from '@/api/http/cancellation';
-import { createHttpError } from '@/api/http/http-error';
+import { createHttpError, secretsFromRequest } from '@/api/http/http-error';
 import { AppError } from '@/shared/errors/app-error';
 import type { ScheduleTimeout } from '@/shared/scheduling/timeout';
 
@@ -166,7 +166,9 @@ export function createHttpTransport(dependencies: HttpTransportDependencies): Ht
   return {
     async send(request) {
       const response = await readResponseInTime(request);
-      if (response.status < 200 || response.status > 299) throw createHttpError(response);
+      if (response.status < 200 || response.status > 299) {
+        throw createHttpError(response, secretsFromRequest(request));
+      }
       const { status, requestId } = response;
       return decodeBody(response.text, request.decode, { status, requestId });
     },
