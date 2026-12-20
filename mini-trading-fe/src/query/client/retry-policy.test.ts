@@ -28,6 +28,7 @@ describe('shouldRetry', () => {
     ['409', ofStatus(409)],
     ['a response that could not be read', ofKind('decoding')],
     ['a cancellation', ofKind('cancelled')],
+    ['a request that could not be built', ofKind('request')],
     ['a session failure', ofKind('authentication')],
     ['a storage failure', ofKind('storage')],
     ['a configuration mistake', ofKind('configuration')],
