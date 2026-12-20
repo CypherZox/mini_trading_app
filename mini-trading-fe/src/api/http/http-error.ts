@@ -1,4 +1,5 @@
 import { AppError } from '@/shared/errors/app-error';
+import { isRecord } from '@/shared/validation/is-record';
 
 const MILLISECONDS_PER_SECOND = 1000;
 
@@ -6,10 +7,6 @@ interface BackendError {
   readonly code: string;
   readonly message: string;
   readonly requestId: string | null;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null;
 }
 
 function parseBackendError(text: string): BackendError | null {
