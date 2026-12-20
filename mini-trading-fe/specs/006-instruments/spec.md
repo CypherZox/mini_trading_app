@@ -43,6 +43,7 @@ A consumer observes only the ordered symbols, or only one instrument, and update
 ### Edge Cases
 
 - An item that can't be read makes the whole response a decoding error. Leaving it out would silently hide one of the user's symbols.
+- Ranking data is refused unless rank is an integer of at least 1, and volume and trade count are nonnegative integers. A ranking time is refused unless it is null or an integer. Zero counts and a null time are kept.
 - A warning this version doesn't know is left out, so a newer backend doesn't break an installed app.
 - A hook used outside its provider fails with a message that names the hook and the provider.
 

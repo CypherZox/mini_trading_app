@@ -17,13 +17,21 @@ function isKnownWarning(value: unknown): value is InstrumentWarning {
   return value === 'most_active_unavailable';
 }
 
+function isInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value);
+}
+
+function isIntegerAtLeast(value: unknown, minimum: number): value is number {
+  return isInteger(value) && value >= minimum;
+}
+
 function decodeMostActive(value: unknown): MostActive | null {
   if (value === null) return null;
   if (
     !isRecord(value) ||
-    typeof value.rank !== 'number' ||
-    typeof value.volume !== 'number' ||
-    typeof value.tradeCount !== 'number'
+    !isIntegerAtLeast(value.rank, 1) ||
+    !isIntegerAtLeast(value.volume, 0) ||
+    !isIntegerAtLeast(value.tradeCount, 0)
   ) {
     throw new Error('Expected ranking data');
   }
@@ -45,7 +53,7 @@ export function decodeInstrumentList(body: unknown): InstrumentList {
     throw new Error('Expected an instrument list');
   }
   const { mostActiveAsOf } = body;
-  if (mostActiveAsOf !== null && typeof mostActiveAsOf !== 'number') {
+  if (mostActiveAsOf !== null && !isInteger(mostActiveAsOf)) {
     throw new Error('Expected a ranking time');
   }
   return {

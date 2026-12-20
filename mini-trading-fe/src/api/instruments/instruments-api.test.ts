@@ -45,6 +45,22 @@ describe('getInstruments', () => {
     });
   });
 
+  it('keeps zero ranking counts and a null ranking time', async () => {
+    const body = {
+      items: [
+        {
+          symbol: 'NVDA',
+          section: 'most_active',
+          mostActive: { rank: 1, volume: 0, tradeCount: 0 },
+        },
+      ],
+      mostActiveAsOf: null,
+      warnings: [],
+    };
+    const { api } = setUp(body);
+    await expect(api.getInstruments()).resolves.toEqual(body);
+  });
+
   it('keeps the warning of a degraded list', async () => {
     const { api } = setUp(degradedInstrumentsResponse);
     await expect(api.getInstruments()).resolves.toEqual(degradedInstrumentsResponse);
@@ -71,7 +87,32 @@ describe('getInstruments', () => {
       'an incomplete ranking',
       { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1, volume: 2 } }] },
     ],
+    [
+      'a rank below 1',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 0, volume: 2, tradeCount: 2 } }] },
+    ],
+    [
+      'a fractional rank',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1.5, volume: 2, tradeCount: 2 } }] },
+    ],
+    [
+      'a negative volume',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1, volume: -1, tradeCount: 2 } }] },
+    ],
+    [
+      'a fractional volume',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1, volume: 1.5, tradeCount: 2 } }] },
+    ],
+    [
+      'a negative trade count',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1, volume: 2, tradeCount: -1 } }] },
+    ],
+    [
+      'a fractional trade count',
+      { ...instrumentsResponse, items: [{ ...active, mostActive: { rank: 1, volume: 2, tradeCount: 1.5 } }] },
+    ],
     ['a missing ranking time', { ...instrumentsResponse, mostActiveAsOf: undefined }],
+    ['a fractional ranking time', { ...instrumentsResponse, mostActiveAsOf: 1.5 }],
     ['warnings that are not a list', { ...instrumentsResponse, warnings: null }],
   ])('refuses %s', async (_case, body) => {
     const error = await captureAppError(setUp(body).api.getInstruments());
