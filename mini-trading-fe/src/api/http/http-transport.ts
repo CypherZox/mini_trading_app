@@ -64,6 +64,28 @@ function buildUrl(
   return `${baseUrl.replace(/\/+$/, '')}${path}${queryString}`;
 }
 
+function createRequestError(): AppError {
+  return new AppError({
+    kind: 'request',
+    code: 'invalid_request',
+    message: 'The request could not be sent',
+  });
+}
+
+function buildInit<T>(request: HttpRequest<T>, signal: AbortSignal): FetchInit {
+  const hasBody = request.body !== undefined;
+  return {
+    method: request.method,
+    headers: {
+      Accept: 'application/json',
+      ...(hasBody && { 'Content-Type': 'application/json' }),
+      ...request.headers,
+    },
+    ...(hasBody && { body: JSON.stringify(request.body) }),
+    signal,
+  };
+}
+
 function decodeBody<T>(
   text: string,
   decode: HttpRequest<T>['decode'],
@@ -87,19 +109,16 @@ export function createHttpTransport(dependencies: HttpTransportDependencies): Ht
   const { fetch, baseUrl, scheduleTimeout, timeoutMs = DEFAULT_TIMEOUT_MS } = dependencies;
 
   async function readResponse<T>(request: HttpRequest<T>, signal: AbortSignal) {
-    const hasBody = request.body !== undefined;
-    // Built outside the try block, so a mistake in the request isn't reported as a network failure.
-    const url = buildUrl(baseUrl, request);
-    const init: FetchInit = {
-      method: request.method,
-      headers: {
-        Accept: 'application/json',
-        ...(hasBody && { 'Content-Type': 'application/json' }),
-        ...request.headers,
-      },
-      ...(hasBody && { body: JSON.stringify(request.body) }),
-      signal,
-    };
+    let url: string;
+    let init: FetchInit;
+    try {
+      // Built apart from fetch, so a mistake in the request isn't reported as a network failure.
+      url = buildUrl(baseUrl, request);
+      init = buildInit(request, signal);
+    } catch {
+      // The original error is dropped on purpose: it can quote the body or query.
+      throw createRequestError();
+    }
     try {
       const response = await fetch(url, init);
       return {

@@ -4,9 +4,9 @@
 
 `send(request)` makes one network call and never retries. Only the auth API uses it directly.
 
-## `createApiClient({ transport, accessTokens })`
+## `createApiClient({ transport, accessTokens, scheduleTimeout, timeoutMs? })`
 
-`request(request)` adds authorization and recovers once from `401 unauthorized`. `accessTokens` is:
+`request(request)` adds authorization and recovers once from `401 unauthorized`. Waiting for a token uses the same time limit as the transport. When that limit passes, only this caller stops waiting; shared token work continues. `accessTokens` is:
 
 | Operation | Meaning |
 |---|---|
@@ -34,6 +34,7 @@ Fields that are unknown are null.
 | `network` | `network_failure` | No complete response arrived |
 | `timeout` | `request_timeout` | The time limit passed |
 | `cancelled` | `request_cancelled` | The caller cancelled |
+| `request` | `invalid_request` | The request could not be constructed |
 | `decoding` | `invalid_response` | A success response couldn't be decoded |
 | `configuration` | `invalid_environment` | `EnvironmentError`, milestone 001 |
 | `authentication`, `storage`, `protocol` | | Reserved for milestones 004 and 008 |
