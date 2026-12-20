@@ -1,32 +1,13 @@
-import { createApiClient } from '@/api/http/api-client';
-import { createHttpTransport } from '@/api/http/http-transport';
-import {
-  createFakeFetch,
-  jsonResponse,
-  untilAborted,
-  type FakeReply,
-} from '@test/fakes/fake-fetch';
-import { createManualTimer } from '@test/fakes/manual-timer';
+import { jsonResponse, untilAborted, type FakeReply } from '@test/fakes/fake-fetch';
 import { errorResponses } from '@test/fixtures/api-responses';
+import { createTestApiClient } from '@test/helpers/api-client';
 import { createDeferred } from '@test/helpers/deferred';
 import { createTestQueryClient } from '@test/helpers/query';
 
 const queryKey = ['items'];
 
 function setUp(...replies: readonly FakeReply[]) {
-  const timer = createManualTimer();
-  const { fetch, calls } = createFakeFetch(...replies);
-  const client = createApiClient({
-    transport: createHttpTransport({
-      fetch,
-      baseUrl: 'https://api.test',
-      scheduleTimeout: timer.scheduleTimeout,
-    }),
-    accessTokens: {
-      getAccessToken: async () => 'token',
-      renewAccessToken: async () => 'renewed',
-    },
-  });
+  const { client, calls, timer } = createTestApiClient(...replies);
   const queryFn = ({ signal }: { signal: AbortSignal }) =>
     client.request({ method: 'GET', path: '/items', signal, decode: (body) => body });
   return { queryClient: createTestQueryClient(), queryFn, calls, timer };

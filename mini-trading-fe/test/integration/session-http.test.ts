@@ -58,7 +58,8 @@ function setUp() {
     storage: createCredentialStorage({ storage: createMemoryStorage() }),
     now: () => unixMilliseconds(0),
   });
-  return { backend, client: createApiClient({ transport, accessTokens: session }) };
+  const client = createApiClient({ transport, accessTokens: session, scheduleTimeout });
+  return { backend, client };
 }
 
 const twentyRequests = (client: ReturnType<typeof createApiClient>) =>
