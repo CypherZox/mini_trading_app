@@ -62,7 +62,7 @@ A service calls a protected endpoint without handling tokens, and an expired tok
 - An error page from a proxy, which isn't the backend's JSON, still gives an HTTP error with its status.
 - A `Retry-After` that isn't a whole number of seconds is ignored.
 - Tokens, authorization headers and credential bodies never appear in an error.
-- A backend error message that echoes a credential keeps its status, code, request ID and retry delay, with the credential removed.
+- A body that cannot be serialized, or a query that cannot be encoded, raises a request error that leaves the request out.
 
 ## Requirements *(mandatory)*
 

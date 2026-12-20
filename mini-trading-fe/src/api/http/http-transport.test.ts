@@ -93,13 +93,27 @@ describe('request serialization', () => {
     expect(receivers[0]).not.toBe(dependencies);
   });
 
-  it('does not disguise a body that cannot be sent as a network failure', async () => {
+  it.each([
+    [
+      'a body that cannot be serialized',
+      () => {
+        const circular: Record<string, unknown> = { token: 'secret-token' };
+        circular.self = circular;
+        return { ...getItems, body: circular };
+      },
+    ],
+    [
+      'a query that cannot be encoded',
+      () => ({ ...getItems, query: { q: '\uD800secret-token' } }),
+    ],
+  ])('reports %s as a request error, not a network failure', async (_case, createRequest) => {
     const { transport, timer, calls } = setUp();
-    const circular: Record<string, unknown> = {};
-    circular.self = circular;
 
-    await expect(transport.send({ ...getItems, body: circular })).rejects.toThrow(TypeError);
+    const error = await captureAppError(transport.send(createRequest()));
 
+    expect(error).toMatchObject({ kind: 'request', code: 'invalid_request' });
+    expect(error.cause).toBeUndefined();
+    expect(error.message).not.toContain('secret-token');
     expect(calls).toHaveLength(0);
     expect(timer.pendingCount()).toBe(0);
   });

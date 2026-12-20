@@ -3,6 +3,7 @@ export type AppErrorKind =
   | 'network'
   | 'timeout'
   | 'cancelled'
+  | 'request'
   | 'decoding'
   | 'authentication'
   | 'storage'
