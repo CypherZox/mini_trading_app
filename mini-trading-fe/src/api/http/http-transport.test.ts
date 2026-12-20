@@ -193,6 +193,42 @@ describe('error responses', () => {
   });
 
   it.each([
+    [
+      'an access token',
+      { Authorization: 'Bearer synthetic-marker' },
+      undefined,
+    ],
+    [
+      'a refresh token',
+      undefined,
+      { refreshToken: 'synthetic-marker' },
+    ],
+  ] as const)('keeps a structured error without echoing %s', async (_case, headers, body) => {
+    const marker = 'synthetic-marker';
+    const { transport } = setUp(
+      jsonResponse(
+        429,
+        { error: { code: 'rate_limited', message: `Slow down ${marker}`, requestId: 'r-429' } },
+        { 'Retry-After': '3' },
+      ),
+    );
+
+    const error = await captureAppError(
+      transport.send({ ...getItems, method: 'POST', headers, body }),
+    );
+
+    expect(error).toMatchObject({
+      kind: 'http',
+      status: 429,
+      code: 'rate_limited',
+      requestId: 'r-429',
+      retryAfterMs: 3000,
+    });
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message}\n${error.stack}\n${JSON.stringify(error)}`).not.toContain(marker);
+  });
+
+  it.each([
     ['3', 3000],
     ['0', 0],
     ['Wed, 21 Oct 2026 07:28:00 GMT', null],
