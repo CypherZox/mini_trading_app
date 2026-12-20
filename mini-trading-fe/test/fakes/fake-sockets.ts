@@ -1,4 +1,4 @@
-import type { OpenSocket, SocketHandlers } from '@/streaming/connection/socket-transport';
+import type { OpenSocket, PlatformSocket, SocketHandlers } from '@/streaming/connection/socket-transport';
 
 function createFakeSocket(handlers: SocketHandlers) {
   const sent: unknown[] = [];
@@ -33,8 +33,23 @@ export function createFakeSockets() {
     sockets.push(socket);
     return socket.connection;
   };
+  /** The same sockets in the shape of the platform's WebSocket. */
+  const createSocket = (_url: string): PlatformSocket => {
+    const events = { onopen: null, onmessage: null, onclose: null };
+    const fire = (name: keyof typeof events, event: unknown) =>
+      (events as Record<string, ((event: unknown) => void) | null>)[name]?.(event);
+    return Object.assign(
+      events,
+      openSocket({
+        onOpen: () => fire('onopen', {}),
+        onMessage: (data) => fire('onmessage', { data }),
+        onClose: () => fire('onclose', {}),
+      }),
+    );
+  };
   return {
     openSocket,
+    createSocket,
     sockets,
     openCount: () => sockets.filter((socket) => !socket.isClosed()).length,
     latest(): FakeSocket {
