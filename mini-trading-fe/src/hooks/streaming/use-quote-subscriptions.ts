@@ -1,21 +1,28 @@
-import { useEffect, useRef } from 'react';
+import { use, useEffect, useRef } from 'react';
 
 import type { InstrumentSymbol } from '@/domain/symbols/normalize-symbol';
 import { useRequiredContext } from '@/providers/required-context';
-import { QuoteSubscriptionsContext } from '@/providers/streaming-contexts';
+import { QuoteScopeContext, QuoteSubscriptionsContext } from '@/providers/streaming-contexts';
 import type { SubscriptionHandle } from '@/streaming/subscriptions/subscription-manager';
 
 const NO_SYMBOLS: readonly InstrumentSymbol[] = [];
 
 /**
- * Asks for live prices of the symbols that are visible, while mounted and `active`. Call it once
- * per list, not once per row. The array doesn't need to be memoized.
+ * Asks for live prices of the symbols that are visible, while mounted and `active`. Use it in a
+ * row of a virtualized list (one symbol) or once for a list that is fully on screen. Consumers
+ * are merged, so a symbol that two of them want is asked for once. The array doesn't need to be
+ * memoized.
+ *
+ * Inside a `QuoteScopeBoundary`, a symbol that is released (a row scrolled away) keeps its last
+ * price until the page unmounts.
  */
 export function useQuoteSubscriptions(
   symbols: readonly InstrumentSymbol[],
   active: boolean,
 ): void {
-  const subscriptions = useRequiredContext(QuoteSubscriptionsContext, 'useQuoteSubscriptions');
+  const all = useRequiredContext(QuoteSubscriptionsContext, 'useQuoteSubscriptions');
+  // Inside a QuoteScopeBoundary, the page's scope keeps the prices of symbols that are released.
+  const subscriptions = use(QuoteScopeContext) ?? all;
   const handle = useRef<SubscriptionHandle | null>(null);
 
   useEffect(() => {

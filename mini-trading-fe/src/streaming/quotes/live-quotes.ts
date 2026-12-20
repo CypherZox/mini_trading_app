@@ -10,7 +10,22 @@ import {
   type QuoteSubscriptions,
 } from '@/streaming/subscriptions/subscription-manager';
 
-export interface LiveQuotes extends QuoteSubscriptions {
+/**
+ * One page's claim on prices. A symbol that a scope has asked for keeps its last price in the
+ * store, even after nobody is subscribed to it, until the scope closes. A scope that is closed and
+ * then asked again opens itself again, as React's StrictMode needs.
+ */
+export interface QuoteScope extends QuoteSubscriptions {
+  /** Forgets the prices that no other scope and no subscription still needs. */
+  close(): void;
+}
+
+export interface QuoteScopes extends QuoteSubscriptions {
+  /** Costs nothing until something is asked through it. */
+  openScope(): QuoteScope;
+}
+
+export interface LiveQuotes extends QuoteScopes {
   /** Listens to the connection. Demand acquired earlier is kept. */
   start(): void;
   /** Stops listening and cancels the waiting frame. It can be started again. */
@@ -38,11 +53,26 @@ export function createLiveQuotes({
     commit: store.applyQuotes,
   });
 
+  /** Symbols that some subscription wants now. */
+  const demanded = new Set<InstrumentSymbol>();
+  /** What each open scope has asked for. */
+  const openScopes = new Set<Set<InstrumentSymbol>>();
+  const isKept = (symbol: InstrumentSymbol) =>
+    [...openScopes].some((asked) => asked.has(symbol));
+
+  function forget(symbols: readonly InstrumentSymbol[]): void {
+    buffer.remove(symbols);
+    store.remove(symbols);
+  }
+
   const subscriptions = createSubscriptionManager({
     send: (message) => connection.send(message),
     onDemandChange({ added, removed }) {
-      buffer.remove(removed);
-      store.remove(removed);
+      for (const symbol of added) demanded.add(symbol);
+      for (const symbol of removed) demanded.delete(symbol);
+      // A symbol that a page asked for keeps its last price after it is released, so a row that
+      // scrolls away and back still shows a price.
+      forget(removed.filter((symbol) => !isKept(symbol)));
       if (added.length > 0) store.startLoading(added);
     },
   });
@@ -75,6 +105,34 @@ export function createLiveQuotes({
 
   return {
     acquire: subscriptions.acquire,
+
+    openScope() {
+      const asked = new Set<InstrumentSymbol>();
+      const ask = (symbols: readonly InstrumentSymbol[]) => {
+        openScopes.add(asked);
+        for (const symbol of symbols) asked.add(symbol);
+      };
+      return {
+        acquire(symbols) {
+          ask(symbols);
+          const handle = subscriptions.acquire(symbols);
+          return {
+            update(next) {
+              ask(next);
+              handle.update(next);
+            },
+            release: handle.release,
+          };
+        },
+        close() {
+          const closed = [...asked];
+          asked.clear();
+          openScopes.delete(asked);
+          // What is still subscribed is forgotten later, when its subscription is released.
+          forget(closed.filter((symbol) => !demanded.has(symbol) && !isKept(symbol)));
+        },
+      };
+    },
 
     start() {
       stopListening ??= connection.subscribe({

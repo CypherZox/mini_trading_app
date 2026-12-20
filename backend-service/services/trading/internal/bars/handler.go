@@ -17,7 +17,7 @@ const (
 	msgInvalidSymbol     = `Use 1 to 15 letters, digits, "." or "-".`
 	msgInvalidQuery      = "Send either a period, or a resolution with from and to."
 	msgInvalidPeriod     = "Use one of 1D, 1W, 1M, 3M, 1Y, 5Y."
-	msgInvalidResolution = "Use one of 5Min, 30Min, 1Hour, 1Day, 1Week."
+	msgInvalidResolution = "Use one of 1Min, 5Min, 30Min, 1Hour, 1Day, 1Week."
 	msgInvalidWindow     = "from and to must be Unix seconds, with from before to and to not in the future."
 	msgWindowTooLarge    = "That window holds more than 2000 bars. Ask for a shorter window or a larger resolution."
 	msgBusy              = "Market data is busy. Try again in a moment."

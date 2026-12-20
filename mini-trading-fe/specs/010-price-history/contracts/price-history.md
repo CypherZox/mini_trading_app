@@ -8,7 +8,7 @@
 | `resolution` | The backend's choice. Undefined until loaded |
 | `isLoading` | The first page is loading |
 | `error` | The first load, or a later `refetch`, failed |
-| `hasOlder` | The backend may have older bars |
+| `hasOlder` | True while the oldest loaded page reports `hasMore`. An empty window does not by itself end history. Stop only when that page reports `hasMore: false`. |
 | `isLoadingOlder`, `olderError` | State of the latest older page |
 | `loadOlder()` | Loads one older page. Does nothing when there is none or a request is running |
 | `refetch()` | Loads every page again |

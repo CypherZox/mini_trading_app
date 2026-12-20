@@ -35,6 +35,20 @@ describe('createLiveQuotesStore', () => {
     expect(read(AAPL)).toEqual({ status: 'success', quote, error: null });
   });
 
+  it('keeps a price that is already there when a symbol starts loading again', () => {
+    const { store, read } = setUp();
+    store.startLoading([AAPL]);
+    store.applyQuotes([quote]);
+    store.startLoading([AAPL]);
+    expect(read(AAPL)).toEqual({ status: 'success', quote, error: null });
+
+    // A failure with no price to keep does start over.
+    store.startLoading([MSFT]);
+    store.markFailed([MSFT], failure);
+    store.startLoading([MSFT]);
+    expect(read(MSFT)).toEqual({ status: 'loading', quote: null, error: null });
+  });
+
   it('updates once for a whole batch, and leaves other symbols alone', () => {
     const { store, listener, read } = setUp();
     const symbols = Array.from({ length: 24 }, (_, index) => symbol(`S${index}`));

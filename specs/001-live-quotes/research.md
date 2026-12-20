@@ -23,6 +23,8 @@ Decisions behind [`plan.md`](./plan.md). Alpaca facts marked **checked** were co
 
 **Finding.** The free plan's "30 symbols" counts each symbol once **per channel**. Subscribing 16 symbols to both `trades` and `quotes` (32) got `{"T":"error","code":405,"msg":"symbol limit exceeded"}`; 15 on both (30) was accepted. After a 405 the subscription list is unchanged, as Alpaca's docs say.
 
+*(Superseded 2026-12-20 by feature 006 research R2: prices subscribe to `trades` only, so 30 symbols stream; past that they are polled from the snapshots API, not refused.)*
+
 **Decision.** `maxUpstreamSymbols = 15` (a constant: 30 ÷ 2 channels). The service refuses a subscription that would push the number of distinct upstream symbols past 15 with `symbol_limit` for those symbols, so 405 never happens in normal operation. If it does (for example, the limit changes), the symbols of the failed request get `symbol_limit` and their counts are rolled back (FR-008).
 
 **Consequence for the app (owner decision, see plan *Spec alignment*).** The cap is shared by all users: at most 15 distinct stocks stream at once across everyone. The home list (up to 24 rows) and the watchlist (up to 24) cannot all stream. The app should subscribe only to rows on screen and expect `symbol_limit` for the rest (they still show their last REST price). Alternatives: trades only (30 symbols, no bid/ask and no quote price before the first trade) or quotes only (30 symbols, midpoint price, which §7.1 rejected for stocks).

@@ -118,32 +118,46 @@ description: "Task list for feature 006: live candles and subscription capacity"
 **Purpose**: the app can load the current candle's minutes (US4; FR-040, FR-041). Independent of Phases 1–5.
 
 - [X] T031 [P] [US4] Write failing tests (new cases only; research R9): in `bars/query_test.go`, `resolution=1Min` with `from`/`to` → OK, and `period=1D&resolution=1Min` → `invalid_query`; in `bars/window_test.go`, 2,000 minutes OK and 2,001 → `window_too_large`, rounding to the minute, reuse at most one minute old while the window reaches now; in `bars/handler_test.go`, a `1Min` window returns `resolution: "1Min"` with points in Unix seconds, oldest first.
-- [ ] T032 [US4] Add `Res1Min = "1Min"` with `Duration()` of one minute to `bars/model.go`. T031 passes. Check gate; every existing 005 test passes unedited.
-- [ ] T033 [US4] Confirm the `invalid_resolution` message is unchanged (owner decision pending, plan *Spec alignment*) and that the Alpaca bars request sends `timeframe=1Min` (existing repository test pattern in `bars/repository_test.go`, new case only). Check gate.
+- [X] T032 [US4] Add `Res1Min = "1Min"` with `Duration()` of one minute to `bars/model.go`. T031 passes. Check gate; every existing 005 test passes unedited.
+- [X] T033 [US4] Add `1Min` to the `invalid_resolution` message and its expected text in `bars/handler_test.go`; change the existing "1Min is not offered" case in `bars/query_test.go` to `15Min` (owner decision 2026-12-20) and that the Alpaca bars request sends `timeframe=1Min` (existing repository test pattern in `bars/repository_test.go`, new case only). Check gate.
 
 **Checkpoint**: all five user stories are complete.
 
 ---
 
+## Phase 6b: Trades-only prices, opt-in quotes, API fallback (owner decision 2026-12-20)
+
+**Purpose**: live prices for 30 symbols. Prices subscribe to `trades` only (cost 1); `quotes` (cost 1) is a separate opt-in channel for the detail screen; a price symbol that doesn't fit is not refused but priced from the snapshots API on every backfill run, and moves to the stream when room frees. The owner approved changing the existing 001 tests that expect a quotes subscription and the 15-symbol cap.
+
+- [X] T042 [US2] Update the existing stream tests in `alpaca/stream_test.go` that expect prices requests to carry quotes (`wantAction`, `TestStream_OneRequestInFlight`, the `handshake` reply, `TestStream_Error405RejectsLimit`'s limit) and write failing tests for the quotes group: `SubscribeQuotes`/`UnsubscribeQuotes` send `quotes` only; order trades, quotes, bars; 405 → `OnQuotesRejected`; reconnect restores all three groups.
+- [X] T043 [US2] Implement in `alpaca/stream.go`: three groups (trades, quotes, bars); `Subscribe`/`Unsubscribe` are trades only; `SubscribeQuotes`/`UnsubscribeQuotes`; `StreamHandler.OnQuotesRejected`. T042 passes. Check gate.
+- [X] T044 [US2] Add `ChannelQuotes` to `prices/model.go`, `WantQuotes`/`UnwantQuotes` to `prices/repository.go` (with a repository test), `OnQuotesRejected` to `prices/consumer.go` (with a consumer test). Check gate.
+- [X] T045 [US2] Update the cap tests (`TestSubscribe_CapsDistinctSymbols`, `TestReject_LimitRollsBack`, the 006 capacity tests) to costs prices 1, quotes 1, bars 3, and write failing service tests: a price symbol past the limit is accepted, tracked and snapshotted, never refused; it is asked for on every backfill run and its newer trades are published with source `api`, an unchanged trade is not re-published; it is promoted to the stream, first come first served, when room frees; a 405 on prices demotes the symbols to polled without an error; `SubscribeQuotes` is refused past the limit with `symbol_limit` on channel `quotes`; quotes are released on unsubscribe and `Drop`; the random walk keeps 1·prices streamed + 1·quotes + 3·bars ≤ 30.
+- [X] T046 [US2] Implement in `prices/service.go`: costs, polled price symbols (FIFO), promotion on every release, polled symbols in `Backfill`, prices 405 demotion, `SubscribeQuotes`/`UnsubscribeQuotes`, quotes rollback. T045 passes. Check gate.
+- [X] T047 [US2] Write failing handler tests in `prices/handler_test.go` and implement in `prices/handler.go`: channel `quotes`; a subscribe with `quotes` also subscribes prices; unsubscribing prices also releases quotes; refused quotes → `symbol_limit` with `"channel":"quotes"`. Check gate.
+- [X] T048 Record the decision in `spec.md` (FR-010 to FR-016), `research.md` R2, `data-model.md` and `plan.md` *Regressions*; T034–T038 then check the contract and docs against it.
+
+---
+
 ## Phase 7: Contracts
 
-- [ ] T034 [P] Check `../specs/001-live-quotes/contracts/stream.asyncapi.yaml` (0.2.0) against `prices/dto.go` and `prices/handler.go`: `channels` values and default, the `bars` message and `Bar` schema field names and units, `error.channel` only on a bars `symbol_limit`, `symbol_limit`'s meaning, snapshot only for subscribes that include prices. The YAML parses. If code and contract disagree, stop and ask.
-- [ ] T035 [P] Check `../specs/005-price-history/contracts/bars.openapi.yaml` (0.2.0) against `bars/model.go` and `bars/query.go`: `1Min` in the resolution enum, explicit windows only, 2,000-bar cap. The YAML parses. If they disagree, stop and ask.
+- [X] T034 [P] Check `../specs/001-live-quotes/contracts/stream.asyncapi.yaml` (0.2.0) against `prices/dto.go` and `prices/handler.go`: `channels` values and default, the `bars` message and `Bar` schema field names and units, `error.channel` only on a bars `symbol_limit`, `symbol_limit`'s meaning, snapshot only for subscribes that include prices. The YAML parses. If code and contract disagree, stop and ask.
+- [X] T035 [P] Check `../specs/005-price-history/contracts/bars.openapi.yaml` (0.2.0) against `bars/model.go` and `bars/query.go`: `1Min` in the resolution enum, explicit windows only, 2,000-bar cap. The YAML parses. If they disagree, stop and ask.
 
 ---
 
 ## Phase 8: Docs
 
-- [ ] T036 [P] In `../specs/001-live-quotes/spec.md`, confirm FR-004 states the 30-subscription rule (amended during planning) and matches the code; change nothing else.
-- [ ] T037 [P] In `../specs/00-architecture.md`: §6, `1Min` *Planned* → *Built*; §7.1, the capacity bullet's "planned in feature 006" → built; §7.2 and §7.4, candles *Planned (feature 006)* → *Built*; the `symbol_limit` row matches the code.
-- [ ] T038 [P] In `quickstart.md` (this folder): confirm §2's subscribing and merge rules use the contract's field names (`time` in seconds, `kind`, `revised`, `tradeCount`, `vwap`) and §1 describes the tests as built.
+- [X] T036 [P] In `../specs/001-live-quotes/spec.md`, confirm FR-004 states the 30-subscription rule (amended during planning) and matches the code; change nothing else.
+- [X] T037 [P] In `../specs/00-architecture.md`: §6, `1Min` *Planned* → *Built*; §7.1, the capacity bullet's "planned in feature 006" → built; §7.2 and §7.4, candles *Planned (feature 006)* → *Built*; the `symbol_limit` row matches the code.
+- [X] T038 [P] In `quickstart.md` (this folder): confirm §2's subscribing and merge rules use the contract's field names (`time` in seconds, `kind`, `revised`, `tradeCount`, `vwap`) and §1 describes the tests as built.
 
 ---
 
 ## Phase 9: Final gate and runs
 
-- [ ] T039 Final gate from `backend-service/`: `make generate`, `gofmt -l .` (prints nothing), `make vet`, `make build`, `make test`, `make test-db`. Then `go test -race -count=20 ./sdk/alpaca/... ./services/trading/internal/prices/...` to catch flaky timing. Confirm by grep: no Alpaca type or channel name outside `sdk/alpaca` and `prices/consumer.go`/`prices/repository.go`; no new log line per candle; mocks only generated.
-- [ ] T040 Quickstart §3 local run (`make run PORT=<free port>`; no stream connection): the `1Min` explicit window, the `period` + `1Min` refusal and the 2,001-minute refusal, with a guest token; record results; never print tokens or keys; stop only the process you started.
+- [X] T039 Final gate from `backend-service/`: `make generate`, `gofmt -l .` (prints nothing), `make vet`, `make build`, `make test`, `make test-db`. Then `go test -race -count=20 ./sdk/alpaca/... ./services/trading/internal/prices/...` to catch flaky timing. Confirm by grep: no Alpaca type or channel name outside `sdk/alpaca` and `prices/consumer.go`/`prices/repository.go`; no new log line per candle; mocks only generated.
+- [X] T040 Quickstart §3 local run (`make run PORT=<free port>`; no stream connection): the `1Min` explicit window, the `period` + `1Min` refusal and the 2,001-minute refusal, with a guest token; record results; never print tokens or keys; stop only the process you started.
 - [ ] T041 Quickstart §4 live checks (limit counting, daily time, live equals history, corrections, capacity, channels). **Only with the owner's explicit approval**: they open the account's only stream connection. Record checks 1 and 2 in research.md R2 and R3.
 
 ---

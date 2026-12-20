@@ -36,18 +36,23 @@ src/app/_layout.tsx
 ## Example
 
 ```tsx
-function List({ visible }: { visible: readonly InstrumentSymbol[] }) {
-  // Once per list. Only visible rows, because the backend has room for 15 symbols.
-  useQuoteSubscriptions(visible, true);
-  return visible.map((symbol) => <Row key={symbol} symbol={symbol} />);
+function List({ symbols }: { symbols: readonly InstrumentSymbol[] }) {
+  // Virtualized: only rows near the screen are mounted.
+  return <FlatList data={symbols} windowSize={1} renderItem={({ item }) => <Row symbol={item} />} />;
 }
 
 function Row({ symbol }: { symbol: InstrumentSymbol }) {
+  // The row asks for its own price while mounted, because the backend streams 15 symbols at once.
+  useQuoteSubscriptions([symbol], true);
   // Renders only when this symbol's price changes.
   const { quote } = useLiveQuote(symbol);
   return <Text>{quote?.price ?? '–'}</Text>;
 }
 ```
+
+### Keeping prices while a page is open
+
+Wrap a page in `QuoteScopeBoundary`. A symbol that a row asked for keeps its last price in the store after the row is released (it scrolled away), so the price is still there when it returns, and the next snapshot refreshes it. The prices are dropped when the page unmounts. Outside a boundary, a released symbol is forgotten at once. A kept price is stale until the symbol is subscribed again.
 
 ## Configuration
 

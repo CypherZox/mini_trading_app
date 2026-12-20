@@ -19,28 +19,37 @@ const unavailableAfter = 5
 // every client (feature 006 research R2).
 const maxUpstreamSubscriptions = 30
 
-// cost is how many upstream subscriptions one symbol takes on a channel group: trades and
-// quotes for prices; bars, updatedBars and dailyBars for bars.
+// cost is how many upstream subscriptions one symbol takes on a channel group: trades for
+// prices, quotes for quotes (owner decision 2026-12-20), and bars, updatedBars and dailyBars
+// for bars.
 func cost(ch Channel) int {
 	if ch == ChannelBars {
 		return 3
 	}
-	return 2
+	return 1
 }
 
 // Service holds the price of every subscribed symbol and decides what clients receive.
 // All methods are safe for concurrent use.
 type Service interface {
-	// Subscribe adds symbols for a client, sends it a snapshot of those with a price, and
-	// returns the symbols refused because the upstream limit is reached.
+	// Subscribe adds symbols for a client and sends it a snapshot of those with a price. A
+	// symbol past the upstream limit is polled from the snapshots API until room frees, so
+	// refused is always empty (owner decision 2026-12-20).
 	Subscribe(clientID uint64, symbols []string) (refused []string)
+	// Unsubscribe removes symbols, and the client's quotes on them.
 	Unsubscribe(clientID uint64, symbols []string)
+	// SubscribeQuotes adds symbols' live bid and ask for a client and returns the symbols
+	// refused because the upstream limit is reached. Quote ticks reach the client through its
+	// price subscription.
+	SubscribeQuotes(clientID uint64, symbols []string) (refused []string)
+	// UnsubscribeQuotes removes quotes symbols; ones the client doesn't hold are ignored.
+	UnsubscribeQuotes(clientID uint64, symbols []string)
 	// SubscribeBars adds symbols' candles for a client and returns the symbols refused
 	// because the upstream limit is reached. No snapshot is sent.
 	SubscribeBars(clientID uint64, symbols []string) (refused []string)
 	// UnsubscribeBars removes candle symbols; ones the client doesn't hold are ignored.
 	UnsubscribeBars(clientID uint64, symbols []string)
-	// Drop unsubscribes everything a client holds, on both channels (it disconnected).
+	// Drop unsubscribes everything a client holds, on every channel (it disconnected).
 	Drop(clientID uint64)
 	// Apply and ApplyQuote take a trade or quote from the stream or the backfill.
 	Apply(t Trade)
@@ -66,7 +75,9 @@ type Stats struct {
 	BackfillCalls   int
 	BackfillSymbols int
 	Unavailable     int // symbols unavailable now
-	UpstreamSymbols int // symbols subscribed upstream on the prices group now
+	UpstreamSymbols int // price symbols streamed (trades) now
+	Polled          int // price symbols polled from the snapshots API now, waiting for room
+	QuotesSymbols   int // symbols subscribed upstream on the quotes group now
 	BarsSymbols     int // symbols subscribed upstream on the bars group now
 	Subscriptions   int // upstream subscriptions in use now, out of maxUpstreamSubscriptions
 }
@@ -85,6 +96,7 @@ type priceState struct {
 	attempts         int
 	unavailable      bool
 	refs             int
+	streamed         bool // wanted on the trades group; false: polled from the snapshots API
 }
 
 // barState is one symbol subscribed on the bars group (data-model.md barState).
@@ -103,26 +115,31 @@ type service struct {
 
 	// mu guards everything below. Calls into the hub and repository made under it only touch
 	// in-memory state (no I/O), so holding it keeps quotes published in order.
-	mu         sync.Mutex
-	symbols    map[string]*priceState
-	clients    map[uint64]map[string]bool
-	bars       map[string]*barState
-	barClients map[uint64]map[string]bool
-	used       int // upstream subscriptions held: Σ cost over symbols and bars
-	status     Status
-	stats      Stats
+	mu           sync.Mutex
+	symbols      map[string]*priceState
+	clients      map[uint64]map[string]bool
+	polled       []string       // price symbols not streamed, first come first served for room
+	quotes       map[string]int // refs per symbol on the quotes group
+	quoteClients map[uint64]map[string]bool
+	bars         map[string]*barState
+	barClients   map[uint64]map[string]bool
+	used         int // upstream subscriptions held: Σ cost over streamed, quotes and bars
+	status       Status
+	stats        Stats
 }
 
 func NewService(repo Repository, hub Hub, log *zap.Logger) Service {
 	return &service{
-		repo:       repo,
-		hub:        hub,
-		log:        log,
-		symbols:    map[string]*priceState{},
-		clients:    map[uint64]map[string]bool{},
-		bars:       map[string]*barState{},
-		barClients: map[uint64]map[string]bool{},
-		status:     StatusLive,
+		repo:         repo,
+		hub:          hub,
+		log:          log,
+		symbols:      map[string]*priceState{},
+		clients:      map[uint64]map[string]bool{},
+		quotes:       map[string]int{},
+		quoteClients: map[uint64]map[string]bool{},
+		bars:         map[string]*barState{},
+		barClients:   map[uint64]map[string]bool{},
+		status:       StatusLive,
 	}
 }
 
@@ -134,19 +151,19 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 		held = map[string]bool{}
 		s.clients[clientID] = held
 	}
-	var added, newUpstream, refused, barsAgain []string
+	var added, newUpstream, barsAgain []string
 	snapshot := []Quote{}
 	for _, sym := range symbols {
 		st := s.symbols[sym]
 		if !held[sym] {
 			if st == nil {
-				if !s.charge(ChannelPrices) {
-					refused = append(refused, sym)
-					continue
-				}
 				st = &priceState{}
 				s.symbols[sym] = st
-				newUpstream = append(newUpstream, sym)
+				if st.streamed = s.charge(ChannelPrices); st.streamed {
+					newUpstream = append(newUpstream, sym)
+				} else {
+					s.polled = append(s.polled, sym) // owner decision 2026-12-20
+				}
 			}
 			st.refs++
 			held[sym] = true
@@ -156,7 +173,9 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 			// FR-018: a new subscription, from any client, starts polling again. Asking the
 			// stream again covers a symbol it dropped after a rejection.
 			st.unavailable, st.attempts = false, 0
-			newUpstream = append(newUpstream, sym)
+			if st.streamed {
+				newUpstream = append(newUpstream, sym)
+			}
 		}
 		if b := s.bars[sym]; b != nil && b.unavailable { // unavailable is per symbol (R6)
 			b.unavailable, b.attempts = false, 0
@@ -176,7 +195,7 @@ func (s *service) Subscribe(clientID uint64, symbols []string) []string {
 		s.hub.Track(clientID, added)
 	}
 	s.hub.Snapshot(clientID, snapshot)
-	return refused
+	return nil
 }
 
 // charge takes ch's cost from the room left, and reports false when it doesn't fit.
@@ -220,7 +239,9 @@ func (s *service) SubscribeBars(clientID uint64, symbols []string) []string {
 		}
 		if p := s.symbols[sym]; p != nil && p.unavailable {
 			p.unavailable, p.attempts = false, 0
-			pricesAgain = append(pricesAgain, sym)
+			if p.streamed {
+				pricesAgain = append(pricesAgain, sym)
+			}
 		}
 	}
 	if len(pricesAgain) > 0 {
@@ -239,6 +260,80 @@ func (s *service) UnsubscribeBars(clientID uint64, symbols []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.unsubscribeBars(clientID, symbols)
+	s.promote()
+}
+
+func (s *service) SubscribeQuotes(clientID uint64, symbols []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := s.quoteClients[clientID]
+	if held == nil {
+		held = map[string]bool{}
+		s.quoteClients[clientID] = held
+	}
+	var newUpstream, refused []string
+	for _, sym := range symbols {
+		if held[sym] {
+			continue
+		}
+		if s.quotes[sym] == 0 {
+			if !s.charge(ChannelQuotes) {
+				refused = append(refused, sym)
+				continue
+			}
+			newUpstream = append(newUpstream, sym)
+		}
+		s.quotes[sym]++
+		held[sym] = true
+	}
+	if len(newUpstream) > 0 {
+		s.repo.WantQuotes(newUpstream)
+	}
+	return refused
+}
+
+func (s *service) UnsubscribeQuotes(clientID uint64, symbols []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsubscribeQuotes(clientID, symbols)
+	s.promote()
+}
+
+// unsubscribeQuotes removes quotes symbols the client holds; the last holder releases the
+// cost and unwants them upstream.
+func (s *service) unsubscribeQuotes(clientID uint64, symbols []string) {
+	held := s.quoteClients[clientID]
+	var gone []string
+	for _, sym := range symbols {
+		if !held[sym] {
+			continue
+		}
+		delete(held, sym)
+		if s.quotes[sym]--; s.quotes[sym] == 0 {
+			delete(s.quotes, sym)
+			s.used -= cost(ChannelQuotes)
+			gone = append(gone, sym)
+		}
+	}
+	if len(gone) > 0 {
+		s.repo.UnwantQuotes(gone)
+	}
+}
+
+// promote moves polled price symbols to the stream, first come first served, while room is
+// left. It runs after every unsubscribe and disconnect, not after a rejection, so a lower
+// real limit doesn't bounce symbols between the two.
+func (s *service) promote() {
+	var moved []string
+	for len(s.polled) > 0 && s.charge(ChannelPrices) {
+		sym := s.polled[0]
+		s.polled = s.polled[1:]
+		s.symbols[sym].streamed = true
+		moved = append(moved, sym)
+	}
+	if len(moved) > 0 {
+		s.repo.Want(moved)
+	}
 }
 
 // unsubscribeBars removes candle symbols the client holds; the last holder releases the cost
@@ -272,6 +367,7 @@ func (s *service) Unsubscribe(clientID uint64, symbols []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.unsubscribe(clientID, symbols)
+	s.promote()
 }
 
 func (s *service) Drop(clientID uint64) {
@@ -279,11 +375,15 @@ func (s *service) Drop(clientID uint64) {
 	defer s.mu.Unlock()
 	s.unsubscribe(clientID, slices.Sorted(maps.Keys(s.clients[clientID])))
 	delete(s.clients, clientID)
+	s.unsubscribeQuotes(clientID, slices.Sorted(maps.Keys(s.quoteClients[clientID])))
+	delete(s.quoteClients, clientID)
 	s.unsubscribeBars(clientID, slices.Sorted(maps.Keys(s.barClients[clientID])))
 	delete(s.barClients, clientID)
+	s.promote()
 }
 
-// unsubscribe removes symbols the client holds; a symbol's last subscriber unwants it upstream.
+// unsubscribe removes symbols the client holds, and its quotes on them; a symbol's last
+// subscriber unwants it upstream, or takes it off the poll.
 func (s *service) unsubscribe(clientID uint64, symbols []string) {
 	held := s.clients[clientID]
 	var removed, gone []string
@@ -296,8 +396,12 @@ func (s *service) unsubscribe(clientID uint64, symbols []string) {
 		if st := s.symbols[sym]; st != nil {
 			if st.refs--; st.refs == 0 {
 				delete(s.symbols, sym)
-				s.used -= cost(ChannelPrices)
-				gone = append(gone, sym)
+				if st.streamed {
+					s.used -= cost(ChannelPrices)
+					gone = append(gone, sym)
+				} else if i := slices.Index(s.polled, sym); i >= 0 {
+					s.polled = slices.Delete(s.polled, i, i+1)
+				}
 			}
 		}
 	}
@@ -307,6 +411,7 @@ func (s *service) unsubscribe(clientID uint64, symbols []string) {
 	if len(gone) > 0 {
 		s.repo.Unwant(gone)
 	}
+	s.unsubscribeQuotes(clientID, symbols)
 }
 
 func (s *service) Apply(t Trade) {
@@ -386,8 +491,8 @@ func (s *service) Backfill(ctx context.Context) {
 	s.mu.Lock()
 	ask := map[string]bool{}
 	for sym, st := range s.symbols {
-		if !st.unavailable && (!st.hasPrice || !st.prevCloseFetched) {
-			ask[sym] = true
+		if !st.unavailable && (!st.streamed || !st.hasPrice || !st.prevCloseFetched) {
+			ask[sym] = true // a polled symbol is asked every run (owner decision 2026-12-20)
 		}
 	}
 	for sym, b := range s.bars { // feature 006 R6: candle symbols not yet known to exist
@@ -446,6 +551,16 @@ func (s *service) Backfill(ctx context.Context) {
 // applySnapshot applies the trade, then the quote (so the price is the last trade when there
 // is one, FR-015), and the previous close. A new previous close alone is still published.
 func (s *service) applySnapshot(sym string, st *priceState, snap Snapshot) {
+	if !st.streamed && st.hasPrice {
+		// A polled symbol is asked every run: a trade no newer than the price is not applied
+		// again, and once a trade is the price, quotes are not applied (no live bid and ask).
+		if snap.Trade != nil && st.basis == BasisTrade && !snap.Trade.Time.After(st.asOf) {
+			snap.Trade = nil
+		}
+		if snap.Quote != nil && (st.basis == BasisTrade || !snap.Quote.Time.After(st.quoteAsOf)) {
+			snap.Quote = nil
+		}
+	}
 	newClose := snap.PreviousClose != nil && (st.previousClose == nil || *st.previousClose != *snap.PreviousClose)
 	if snap.PreviousClose != nil {
 		c := *snap.PreviousClose
@@ -467,10 +582,13 @@ func (s *service) Reject(r Rejection) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Reason == RejectLimit {
-		if r.Channel == ChannelBars {
+		switch r.Channel {
+		case ChannelBars:
 			s.rejectBarsLimit(r.Symbols)
-		} else {
-			s.rejectLimit(r.Symbols)
+		case ChannelQuotes:
+			s.rejectQuotesLimit(r.Symbols)
+		default:
+			s.demote(r.Symbols)
 		}
 		return
 	}
@@ -508,19 +626,38 @@ func (s *service) markAvailable(sym string) {
 	}
 }
 
-// rejectLimit undoes subscriptions the upstream refused for its symbol limit, and tells each
-// client that held them.
-func (s *service) rejectLimit(symbols []string) {
+// demote moves price symbols the upstream refused for its limit to the poll; their clients
+// keep them and are not told (owner decision 2026-12-20).
+func (s *service) demote(symbols []string) {
+	var gone []string
+	for _, sym := range symbols {
+		st := s.symbols[sym]
+		if st == nil || !st.streamed {
+			continue
+		}
+		st.streamed = false
+		s.used -= cost(ChannelPrices)
+		s.polled = append(s.polled, sym)
+		gone = append(gone, sym)
+	}
+	if len(gone) > 0 {
+		s.repo.Unwant(gone) // already dropped by the stream; keeps both sides in step
+	}
+}
+
+// rejectQuotesLimit undoes quotes the upstream refused for its limit and tells each holder
+// with the quotes channel; the symbols' prices are untouched.
+func (s *service) rejectQuotesLimit(symbols []string) {
 	perClient := map[uint64][]string{}
 	var gone []string
 	for _, sym := range symbols {
-		if s.symbols[sym] == nil {
+		if s.quotes[sym] == 0 {
 			continue
 		}
-		delete(s.symbols, sym)
-		s.used -= cost(ChannelPrices)
+		delete(s.quotes, sym)
+		s.used -= cost(ChannelQuotes)
 		gone = append(gone, sym)
-		for id, held := range s.clients {
+		for id, held := range s.quoteClients {
 			if held[sym] {
 				delete(held, sym)
 				perClient[id] = append(perClient[id], sym)
@@ -528,15 +665,14 @@ func (s *service) rejectLimit(symbols []string) {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(perClient)) {
-		s.hub.Untrack(id, perClient[id])
-		s.hub.SendError(id, codeSymbolLimit, perClient[id])
+		s.hub.SendChannelError(id, codeSymbolLimit, perClient[id], ChannelQuotes)
 	}
 	if len(gone) > 0 {
-		s.repo.Unwant(gone) // already dropped by the stream; keeps both sides in step
+		s.repo.UnwantQuotes(gone)
 	}
 }
 
-// rejectBarsLimit is rejectLimit for the bars group: the symbols' prices are untouched.
+// rejectBarsLimit is rejectQuotesLimit for the bars group, which the hub also tracks.
 func (s *service) rejectBarsLimit(symbols []string) {
 	perClient := map[uint64][]string{}
 	var gone []string
@@ -578,7 +714,9 @@ func (s *service) TakeStats() Stats {
 	defer s.mu.Unlock()
 	out := s.stats
 	s.stats = Stats{}
-	out.UpstreamSymbols = len(s.symbols)
+	out.Polled = len(s.polled)
+	out.UpstreamSymbols = len(s.symbols) - out.Polled
+	out.QuotesSymbols = len(s.quotes)
 	out.BarsSymbols = len(s.bars)
 	out.Subscriptions = s.used
 	for sym, st := range s.symbols {

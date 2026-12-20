@@ -10,11 +10,12 @@
 
 ## Summary
 
-Capacity moves from "15 symbols" to **30 upstream subscriptions**, counted per (symbol, channel group) across all clients:
-- prices = trades + quotes, cost 2;
+Capacity moves from "15 symbols" to **30 upstream subscriptions**, counted per (symbol, channel group) across all clients *(amended 2026-12-20, owner decision; see the amendment at the end)*:
+- prices = trades, cost 1;
+- quotes = quotes, cost 1 (live bid and ask; opt-in, for the detail screen);
 - bars = bars + updatedBars + dailyBars, cost 3.
 
-Cost is charged when a group's first client arrives and released after its last leaves. A subscribe is admitted symbol by symbol, in message order; what doesn't fit gets `symbol_limit`, so Alpaca never has to refuse. With prices only this is exactly today's 15 symbols.
+Cost is charged when a group's first client arrives and released after its last leaves. A subscribe is admitted symbol by symbol, in message order. Quotes and candles that don't fit get `symbol_limit` with their channel, so Alpaca never has to refuse. Prices that don't fit are never refused: the symbol is polled from the snapshots API on every backfill run and moves to the stream, first come first served, when room frees. With prices only, 30 symbols stream.
 
 On top of that, a client can add `"channels":["bars"]`:
 - **Upstream:** the Alpaca stream client subscribes a second channel group.
@@ -86,7 +87,7 @@ specs/006-live-bars/
 ├── contracts/README.md                                  → the two updated contracts
 └── tasks.md                                             (next: /speckit-tasks)
 
-specs/001-live-quotes/contracts/stream.asyncapi.yaml      EDITED (0.2.0: channels, bars, symbol_limit meaning)
+specs/001-live-quotes/contracts/stream.asyncapi.yaml      EDITED (0.3.0: channels incl. quotes, bars, symbol_limit meaning)
 specs/001-live-quotes/spec.md                             EDITED (FR-004 amended)
 specs/005-price-history/contracts/bars.openapi.yaml       EDITED (0.2.0: 1Min)
 specs/00-architecture.md                                  EDITED (§6 1Min; §7.1 capacity; §7.2 candles; §7.4)
@@ -227,3 +228,17 @@ services/trading/internal/bars/
 ## Complexity tracking
 
 No new constitution exceptions; feature 001's exceptions 1 and 2 still apply unchanged.
+
+## Amendment 2026-12-20: trades-only prices (owner decision)
+
+The owner asked for 30 live price symbols instead of 15. Alpaca's 30 counts each symbol per channel, so prices now subscribe to `trades` only, and `quotes` is a separate opt-in channel (`"channels":["quotes"]`, which also subscribes prices). Tasks T042–T048.
+
+Existing tests changed with the owner's approval:
+- `sdk/alpaca/stream_test.go`: `wantAction` and the fixed request and reply frames expect trades only; `TestStream_AuthThenSubscribesBothChannels` is renamed `TestStream_AuthThenSubscribesTrades`; `TestStream_Error405RejectsLimit` uses a limit of 1.
+- `prices/service_test.go`: `TestSubscribe_CapsDistinctSymbols` (30 stream, the 31st is polled, not refused); `TestReject_LimitRollsBack` becomes `TestReject_LimitDemotesToPolled`.
+- `bars/query_test.go`: the "1Min is not offered" case uses `15Min`; `bars/handler_test.go` expects `1Min` in the `invalid_resolution` message.
+
+Trade-offs:
+- Lists no longer get live bid and ask, and a symbol with no trade yet gets its first price from the 2 s backfill instead of the quote midpoint.
+- A polled symbol updates at most every 2 s, from the snapshots API: one batched call per run, so at most 30 calls a minute, the budget feature 001 already reserved for the backfill (001 research R7).
+- Promotion runs after unsubscribes and disconnects, not after a 405, so a lower real limit can't bounce symbols between stream and poll.

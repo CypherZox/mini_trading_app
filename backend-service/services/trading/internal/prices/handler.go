@@ -144,7 +144,7 @@ func (s *session) handle(data []byte) bool {
 	}
 	switch m.Type {
 	case "subscribe", "unsubscribe":
-		prices, bars, chOK := parseChannels(m.Channels)
+		ch, chOK := parseChannels(m.Channels)
 		valid, invalid, ok := normalize(m.Symbols)
 		if !ok || !chOK {
 			s.h.hub.SendError(s.id, codeBadRequest, nil)
@@ -153,17 +153,29 @@ func (s *session) handle(data []byte) bool {
 		if len(invalid) > 0 {
 			s.h.hub.SendError(s.id, codeInvalidSymbol, invalid)
 		}
-		// Prices first, then bars (research R8), so a message's prices take room first.
-		if prices {
-			if m.Type == "unsubscribe" {
+		// Prices, then quotes, then bars (research R8), so a message's prices take room first.
+		// Subscribing quotes subscribes prices too: quote ticks reach a client through its
+		// price subscription (owner decision 2026-12-20).
+		subscribing := m.Type == "subscribe"
+		if ch.prices || (subscribing && ch.quotes) {
+			if !subscribing {
 				if len(valid) > 0 {
-					s.h.svc.Unsubscribe(s.id, valid)
+					s.h.svc.Unsubscribe(s.id, valid) // also releases the client's quotes on them
 				}
 			} else if refused := s.h.svc.Subscribe(s.id, valid); len(refused) > 0 { // always answered by a snapshot
 				s.h.hub.SendError(s.id, codeSymbolLimit, refused)
 			}
 		}
-		if bars && len(valid) > 0 {
+		if ch.quotes && len(valid) > 0 {
+			if !subscribing {
+				if !ch.prices {
+					s.h.svc.UnsubscribeQuotes(s.id, valid)
+				}
+			} else if refused := s.h.svc.SubscribeQuotes(s.id, valid); len(refused) > 0 {
+				s.h.hub.SendChannelError(s.id, codeSymbolLimit, refused, ChannelQuotes)
+			}
+		}
+		if ch.bars && len(valid) > 0 {
 			if m.Type == "unsubscribe" {
 				s.h.svc.UnsubscribeBars(s.id, valid)
 			} else if refused := s.h.svc.SubscribeBars(s.id, valid); len(refused) > 0 {
@@ -208,27 +220,33 @@ func (s *session) auth(token string) bool {
 	return true
 }
 
+// channels is which channels a subscribe or unsubscribe names.
+type channels struct{ prices, quotes, bars bool }
+
 // parseChannels reads a subscribe or unsubscribe's channels: absent means prices only. ok is
-// false for anything but a non-empty list of "prices" and "bars"; repeats are ignored.
-func parseChannels(raw json.RawMessage) (prices, bars, ok bool) {
+// false for anything but a non-empty list of "prices", "quotes" and "bars"; repeats are
+// ignored.
+func parseChannels(raw json.RawMessage) (ch channels, ok bool) {
 	if len(raw) == 0 {
-		return true, false, true
+		return channels{prices: true}, true
 	}
 	var names []string
 	if json.Unmarshal(raw, &names) != nil || len(names) == 0 {
-		return false, false, false
+		return channels{}, false
 	}
 	for _, n := range names {
 		switch n {
 		case ChannelPrices.String():
-			prices = true
+			ch.prices = true
+		case ChannelQuotes.String():
+			ch.quotes = true
 		case ChannelBars.String():
-			bars = true
+			ch.bars = true
 		default:
-			return false, false, false
+			return channels{}, false
 		}
 	}
-	return prices, bars, true
+	return ch, true
 }
 
 // normalize checks a message's symbols: ok is false for none or too many. Valid symbols are

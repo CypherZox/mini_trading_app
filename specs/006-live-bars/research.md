@@ -30,14 +30,19 @@ Nothing in the test suite talks to Alpaca.
 **Facts.**
 - 30 subscriptions per account, one per symbol per channel. **Checked** for trades and quotes (16 symbols on both, 32 subscriptions, got 405), and stated by the owner for every channel (spec).
 - Whether candle channels count one each is **to check** (quickstart §4.1). The design assumes they do: 3 per symbol.
+- **Checked 2026-12-20 (live, IEX stream, market closed; quickstart §4.1).** The 30 covers **`trades` + `quotes` only**:
+  - 30 trades accepted, a 31st → 405; 30 trades + 1 quote → 405; 15 quotes + 15 trades accepted, one more quote → 405.
+  - With 30 trades held, `bars`, `updatedBars` and `dailyBars` for 31 other symbols (93 channel subscriptions) were all accepted. The candle channels don't count toward the 30; any limit of their own is above 31 symbols and was not found.
+  - A 405 leaves the subscription list unchanged, as before.
+  - **Consequence:** `cost(bars) = 3` is wrong; candles cost 0 against this limit. Owner decision pending on the fix.
 
 **Decision.**
-- **The constant.** `maxUpstreamSubscriptions = 30` replaces `maxUpstreamSymbols = 15`. Group costs: `prices = 2` (trades, quotes) and `bars = 3` (bars, updatedBars, dailyBars).
+- **The constant.** `maxUpstreamSubscriptions = 30` replaces `maxUpstreamSymbols = 15`. Group costs *(amended 2026-12-20, owner decision)*: `prices = 1` (trades), `quotes = 1` (quotes, opt-in) and `bars = 3` (bars, updatedBars, dailyBars).
 - **When cost is charged.** Each upstream (symbol, group) has a reference count across all clients. Its cost is charged on 0→1 and released on 1→0. A second client, or a second subscribe from the same client, costs nothing.
 - **Admission.** One message is admitted symbol by symbol, in the order sent (after deduplication). A symbol is accepted while `used + cost ≤ 30` and refused otherwise. Every symbol in the message is checked, so a later symbol that is already counted, or one that fits after an earlier one was refused, is still accepted.
-- **Refusals.** Refused symbols get one `symbol_limit` error listing them, with `"channel":"bars"` when the refused group is bars (data-model *Client messages*).
-- **With prices only**, admission gives exactly feature 001's behaviour: 15 symbols. `TestSubscribe_CapsDistinctSymbols` (15 accepted, the 16th refused, an already-held symbol accepted) passes unchanged, and no existing test needs editing (plan *Regressions*).
-- **A 405 anyway** (the limit or the counting differs): the in-flight request's symbols are rolled back for that group, as feature 001 does today. Their counts and cost are released, and each client that held them gets `symbol_limit` with the group's channel.
+- **Refusals.** Refused quotes and candles get one `symbol_limit` error listing them, with `"channel":"quotes"` or `"channel":"bars"` (data-model *Client messages*).
+- **Prices are polled, not refused** *(owner decision 2026-12-20)*. A price symbol that doesn't fit is accepted and tracked but not wanted upstream. Every backfill run asks the snapshots API for it, and a run publishes it only when its trade is newer. Freed room goes to polled symbols first, first come first served, after every unsubscribe and disconnect. With prices only, 30 symbols stream.
+- **A 405 anyway** (the limit or the counting differs): on quotes or bars, the in-flight request's symbols are rolled back for that group; their counts and cost are released, and each client that held them gets `symbol_limit` with the group's channel. On prices, the symbols are polled instead, without an error. No promotion follows a 405, so a lower real limit can't bounce symbols.
 - **Unavailable symbols keep their cost.** Feature 001 keeps them subscribed upstream; their counts are released only when clients leave. Freeing them early would let a later request take the room while clients still hold the symbol.
 
 **Why count in the service, not the stream client.** The service already holds the reference counts and answers clients. The stream client must never be asked for more than fits, so that 405 stays an anomaly (spec FR-011).

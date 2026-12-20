@@ -37,21 +37,24 @@ Decoding is the only check; values are forwarded unchanged (spec FR-025). An ele
 | Item | Meaning |
 |---|---|
 | `maxUpstreamSubscriptions = 30` | Replaces `maxUpstreamSymbols = 15` |
-| `cost(group)` | prices 2, bars 3 |
-| `used` | Σ cost over every upstream (symbol, group) with refs > 0 |
+| `cost(group)` | prices (trades) 1, quotes 1, bars 3 *(amended 2026-12-20)* |
+| `used` | Σ cost over every upstream (symbol, group) with refs > 0; polled price symbols cost nothing |
+| `polled` | Price symbols past the limit, in arrival order; priced from the snapshots API |
+| `priceState.streamed` | true: wanted on trades; false: in `polled` |
 
 **Invariants:**
 - `used ≤ 30`;
-- `used` = 2 × |price symbols| + 3 × |bars symbols|;
+- `used` = |streamed price symbols| + |quotes symbols| + 3 × |bars symbols|;
+- `polled` is non-empty only while `used = 30`;
 - a (symbol, group) is charged once, whatever the number of clients.
 
 **Admission** (one message, one group): for each valid symbol in message order:
 - already held by this client → nothing;
 - counted by another client → refs++, free;
 - `used + cost ≤ 30` → charge, refs = 1, want upstream;
-- otherwise → refused.
+- otherwise → quotes and bars: refused; prices: tracked and appended to `polled`.
 
-**Release:** refs 1→0 → `used −= cost`, unwant upstream. **405 rollback:** for each symbol of the refused request, release its cost and drop every client's hold on that group (they get `symbol_limit`).
+**Release:** refs 1→0 → `used −= cost`, unwant upstream (a polled symbol just leaves `polled`); unsubscribing prices also releases the client's quotes on those symbols; then **promotion** moves `polled` symbols to the stream, first come first served, while room is left. **405 rollback:** for quotes and bars, release the cost and drop every client's hold on that group (they get `symbol_limit` with the channel); for prices, move the symbols to `polled`, without an error or a promotion.
 
 ### priceState (feature 001, unchanged) and barState (new; one per symbol with bars refs > 0)
 
@@ -80,6 +83,8 @@ refs 1→0 ──► state deleted, cost released, UnwantBars
 |---|---|
 | `Bars` | Candles applied since the last read |
 | `BarsSymbols` | Symbols on the bars group now |
+| `QuotesSymbols` | Symbols on the quotes group now |
+| `Polled` | Price symbols polled now (`UpstreamSymbols` counts only streamed ones) |
 | `Subscriptions` | `used` now, out of 30 |
 
 `Dropped` also counts stale daily candles and evicted minutes.
@@ -99,18 +104,18 @@ The hub also keeps `barIndex` (symbol → clients tracking candles).
 
 | Field | Meaning |
 |---|---|
-| `wantedBars` | Symbols wanted on the bars group, guarded by `mu` like `wanted` |
-| `appliedBars` | Per session: the reply's `bars` list |
-| `request.group` | prices or bars; one request in flight across both |
+| `wanted[group]` | Symbols wanted per group (trades, quotes, bars), guarded by `mu` |
+| `applied[group]` | Per session: the reply's `trades`, `quotes` and `bars` lists |
+| `request.group` | trades, quotes or bars; one request in flight across all three |
 
-## Client messages (contract: [`stream.asyncapi.yaml`](../001-live-quotes/contracts/stream.asyncapi.yaml) 0.2.0)
+## Client messages (contract: [`stream.asyncapi.yaml`](../001-live-quotes/contracts/stream.asyncapi.yaml) 0.3.0)
 
 | Direction | Message | Change |
 |---|---|---|
-| Client | `subscribe` / `unsubscribe` | Optional `channels: ("prices" \| "bars")[]`, at least 1 item; absent = `["prices"]` |
-| Server | `snapshot` | Only when the subscribe includes `prices` |
+| Client | `subscribe` / `unsubscribe` | Optional `channels: ("prices" \| "quotes" \| "bars")[]`, at least 1 item; absent = `["prices"]`. Subscribing `quotes` subscribes `prices` too; unsubscribing `prices` releases `quotes` too |
+| Server | `snapshot` | Only when the subscribe includes `prices` or `quotes` |
 | Server | `bars` | **New**: `{"type":"bars","data":[BarDTO]}`, in the 100 ms batch, before `quotes` |
-| Server | `error` `symbol_limit` | Now means "no room in the 30 subscriptions". `channel: "bars"` when the bars group was refused; absent = prices |
+| Server | `error` `symbol_limit` | Now means "no room in the 30 subscriptions", sent only for `channel: "quotes"` or `channel: "bars"`; prices past the limit are polled, not refused |
 | Server | `unavailable` | Same shape; reaches clients tracking the symbol on either channel |
 
 ### BarDTO
@@ -135,7 +140,8 @@ Units match feature 005's `points`: seconds, not the milliseconds of `Quote.asOf
 
 | Limit | Value |
 |---|---|
-| Upstream subscriptions | 30; prices cost 2, bars cost 3 |
+| Upstream subscriptions | 30; prices (trades) cost 1, quotes 1, bars 3 (amended 2026-12-20) |
+| Polled price symbols | no limit; one snapshots call per 2 s run covers them all |
 | Symbols per client message | 30, for any channels (feature 001 R15) |
 | Waiting minute candles | 120 per symbol per client |
 | Waiting daily candles | 1 per symbol per client |

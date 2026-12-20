@@ -73,8 +73,10 @@ type StreamHandler interface {
 	OnTrade(symbol string, t Trade)
 	OnQuote(symbol string, q Quote)
 	OnState(s StreamState)
-	// OnRejected reports symbols Alpaca refused. They are no longer wanted by the stream.
+	// OnRejected reports symbols whose trades Alpaca refused. They are no longer wanted.
 	OnRejected(symbols []string, reason RejectReason)
+	// OnQuotesRejected is OnRejected for the quotes group.
+	OnQuotesRejected(symbols []string, reason RejectReason)
 }
 
 // BarHandler is optionally implemented by a StreamHandler that wants bars. A handler without
@@ -86,35 +88,44 @@ type BarHandler interface {
 	OnBarsRejected(symbols []string, reason RejectReason)
 }
 
-// Stream is one connection to Alpaca's market data WebSocket. It keeps two channel groups:
-// prices (trades and quotes) and bars (bars, updatedBars and dailyBars), each with its own
-// wanted set.
+// Stream is one connection to Alpaca's market data WebSocket. It keeps three channel groups,
+// each with its own wanted set: trades, quotes, and bars (bars, updatedBars and dailyBars).
 type Stream interface {
 	// Run connects once a symbol is wanted and keeps the connection up, reconnecting with
 	// backoff, until ctx is cancelled. It returns ctx's error.
 	Run(ctx context.Context, h StreamHandler) error
-	// Subscribe and Unsubscribe change the wanted set and return at once; the change is sent
-	// when connected, one request at a time.
+	// Subscribe and Unsubscribe change the trades group's wanted set and return at once; the
+	// change is sent when connected, one request at a time.
 	Subscribe(symbols []string)
 	Unsubscribe(symbols []string)
+	// SubscribeQuotes and UnsubscribeQuotes do the same for the quotes group.
+	SubscribeQuotes(symbols []string)
+	UnsubscribeQuotes(symbols []string)
 	// SubscribeBars and UnsubscribeBars do the same for the bars group.
 	SubscribeBars(symbols []string)
 	UnsubscribeBars(symbols []string)
 }
 
-// group is one of the stream's two channel groups.
+// group is one of the stream's channel groups.
 type group int
 
 const (
-	groupPrices group = iota
+	groupTrades group = iota
+	groupQuotes
 	groupBars
 )
 
+// numGroups is how many groups there are; requests go in group order.
+const numGroups = 3
+
 func (g group) String() string {
-	if g == groupBars {
+	switch g {
+	case groupQuotes:
+		return "quotes"
+	case groupBars:
 		return "bars"
 	}
-	return "prices"
+	return "trades"
 }
 
 var errAuthFailed = errors.New("alpaca stream: authentication failed")
@@ -125,10 +136,9 @@ type stream struct {
 	dial        func(ctx context.Context) (streamConn, error)
 	backoffBase time.Duration
 
-	mu         sync.Mutex
-	wanted     map[string]bool // prices group
-	wantedBars map[string]bool // bars group
-	wake       chan struct{}   // capacity 1: "a wanted set changed"
+	mu     sync.Mutex
+	wanted [numGroups]map[string]bool // per group
+	wake   chan struct{}              // capacity 1: "a wanted set changed"
 }
 
 func NewStream(cfg Config, log *zap.Logger) Stream { return newStream(cfg, log) }
@@ -138,18 +148,19 @@ func newStream(cfg Config, log *zap.Logger) *stream {
 		cfg:         cfg,
 		log:         log,
 		backoffBase: time.Second,
-		wanted:      map[string]bool{},
-		wantedBars:  map[string]bool{},
+		wanted:      [numGroups]map[string]bool{{}, {}, {}},
 		wake:        make(chan struct{}, 1),
 	}
 	s.dial = s.dialWebSocket
 	return s
 }
 
-func (s *stream) Subscribe(symbols []string)       { s.change(groupPrices, symbols, true) }
-func (s *stream) Unsubscribe(symbols []string)     { s.change(groupPrices, symbols, false) }
-func (s *stream) SubscribeBars(symbols []string)   { s.change(groupBars, symbols, true) }
-func (s *stream) UnsubscribeBars(symbols []string) { s.change(groupBars, symbols, false) }
+func (s *stream) Subscribe(symbols []string)         { s.change(groupTrades, symbols, true) }
+func (s *stream) Unsubscribe(symbols []string)       { s.change(groupTrades, symbols, false) }
+func (s *stream) SubscribeQuotes(symbols []string)   { s.change(groupQuotes, symbols, true) }
+func (s *stream) UnsubscribeQuotes(symbols []string) { s.change(groupQuotes, symbols, false) }
+func (s *stream) SubscribeBars(symbols []string)     { s.change(groupBars, symbols, true) }
+func (s *stream) UnsubscribeBars(symbols []string)   { s.change(groupBars, symbols, false) }
 
 func (s *stream) change(g group, symbols []string, want bool) {
 	s.mu.Lock()
@@ -166,12 +177,7 @@ func (s *stream) change(g group, symbols []string, want bool) {
 }
 
 // wantedSet is g's wanted set; the caller holds mu.
-func (s *stream) wantedSet(g group) map[string]bool {
-	if g == groupBars {
-		return s.wantedBars
-	}
-	return s.wanted
-}
+func (s *stream) wantedSet(g group) map[string]bool { return s.wanted[g] }
 
 func (s *stream) notify() {
 	select {
@@ -241,7 +247,10 @@ func (s *stream) backoff(attempt int) time.Duration {
 func (s *stream) waitForWanted(ctx context.Context) error {
 	for {
 		s.mu.Lock()
-		n := len(s.wanted) + len(s.wantedBars)
+		n := 0
+		for _, w := range s.wanted {
+			n += len(w)
+		}
 		s.mu.Unlock()
 		if n > 0 {
 			return nil
@@ -267,20 +276,23 @@ type request struct {
 	symbols []string
 }
 
-// message is the request as Alpaca expects it: a prices request names trades and quotes, a
-// bars request the three bar channels.
+// message is the request as Alpaca expects it: one channel for trades or quotes, the three
+// bar channels for bars.
 func (r *request) message() StreamSubscribe {
 	m := StreamSubscribe{Action: r.action}
-	if r.group == groupBars {
+	switch r.group {
+	case groupTrades:
+		m.Trades = r.symbols
+	case groupQuotes:
+		m.Quotes = r.symbols
+	case groupBars:
 		m.Bars, m.UpdatedBars, m.DailyBars = r.symbols, r.symbols, r.symbols
-	} else {
-		m.Trades, m.Quotes = r.symbols, r.symbols
 	}
 	return m
 }
 
 // applied is what Alpaca has confirmed on this connection, per group.
-type applied [2]map[string]bool
+type applied [numGroups]map[string]bool
 
 // session authenticates on conn, then keeps Alpaca's subscriptions equal to the wanted set
 // until the connection fails. authenticated reports whether the handshake succeeded.
@@ -302,7 +314,7 @@ func (s *stream) session(ctx context.Context, conn streamConn, h StreamHandler, 
 		wg.Wait()
 	}()
 
-	ap := applied{{}, {}} // a new connection has no subscriptions
+	ap := applied{{}, {}, {}} // a new connection has no subscriptions
 	var inflight *request
 	live := false
 	for {
@@ -327,8 +339,8 @@ func (s *stream) session(ctx context.Context, conn streamConn, h StreamHandler, 
 			}
 			if inflight != nil {
 				inflight = nil
-				s.log.Debug("alpaca stream subscriptions",
-					zap.Int("symbols", len(ap[groupPrices])), zap.Int("bars_symbols", len(ap[groupBars])))
+				s.log.Debug("alpaca stream subscriptions", zap.Int("symbols", len(ap[groupTrades])),
+					zap.Int("quotes_symbols", len(ap[groupQuotes])), zap.Int("bars_symbols", len(ap[groupBars])))
 			}
 		case err := <-readErr:
 			return true, err
@@ -373,14 +385,14 @@ func (s *stream) expect(ctx context.Context, conn streamConn, msg string) error 
 	}
 }
 
-// nextRequest is the next change to send: prices removals, bars removals, prices additions,
-// bars additions, so a full account frees room before adding. nil when Alpaca already has
-// both wanted sets.
+// nextRequest is the next change to send: removals for trades, quotes and bars, then
+// additions in the same order, so a full account frees room before adding. nil when Alpaca
+// already has every wanted set.
 func (s *stream) nextRequest(ap applied) *request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var add, remove [2][]string
-	for _, g := range []group{groupPrices, groupBars} {
+	var add, remove [numGroups][]string
+	for g := range group(numGroups) {
 		wanted := s.wantedSet(g)
 		for sym := range ap[g] {
 			if !wanted[sym] {
@@ -395,9 +407,9 @@ func (s *stream) nextRequest(ap applied) *request {
 	}
 	for _, step := range []struct {
 		action string
-		lists  [2][]string
+		lists  [numGroups][]string
 	}{{"unsubscribe", remove}, {"subscribe", add}} {
-		for _, g := range []group{groupPrices, groupBars} {
+		for g := range group(numGroups) {
 			if syms := step.lists[g]; len(syms) > 0 {
 				slices.Sort(syms)
 				return &request{group: g, action: step.action, symbols: syms}
@@ -411,7 +423,7 @@ func (s *stream) nextRequest(ap applied) *request {
 // returns an error for answers that end the connection.
 func (s *stream) handleReply(r reply, inflight *request, ap applied, h StreamHandler, bh BarHandler) error {
 	if r.sub != nil {
-		for g, list := range [2][]string{r.sub.Trades, r.sub.Bars} {
+		for g, list := range [numGroups][]string{r.sub.Trades, r.sub.Quotes, r.sub.Bars} {
 			clear(ap[g])
 			for _, sym := range list {
 				ap[g][sym] = true
@@ -468,8 +480,10 @@ func (s *stream) reject(h StreamHandler, bh BarHandler, g group, symbols []strin
 	s.log.Warn("alpaca stream refused symbols", zap.Stringer("group", g),
 		zap.Int("symbols", len(symbols)), zap.Int("reason", int(reason)))
 	switch {
-	case g == groupPrices:
+	case g == groupTrades:
 		h.OnRejected(slices.Clone(symbols), reason)
+	case g == groupQuotes:
+		h.OnQuotesRejected(slices.Clone(symbols), reason)
 	case bh != nil:
 		bh.OnBarsRejected(slices.Clone(symbols), reason)
 	}

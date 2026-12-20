@@ -80,6 +80,18 @@ func (mr *MockRepositoryMockRecorder) UnwantBars(symbols any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwantBars", reflect.TypeOf((*MockRepository)(nil).UnwantBars), symbols)
 }
 
+// UnwantQuotes mocks base method.
+func (m *MockRepository) UnwantQuotes(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UnwantQuotes", symbols)
+}
+
+// UnwantQuotes indicates an expected call of UnwantQuotes.
+func (mr *MockRepositoryMockRecorder) UnwantQuotes(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwantQuotes", reflect.TypeOf((*MockRepository)(nil).UnwantQuotes), symbols)
+}
+
 // Want mocks base method.
 func (m *MockRepository) Want(symbols []string) {
 	m.ctrl.T.Helper()
@@ -102,4 +114,16 @@ func (m *MockRepository) WantBars(symbols []string) {
 func (mr *MockRepositoryMockRecorder) WantBars(symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WantBars", reflect.TypeOf((*MockRepository)(nil).WantBars), symbols)
+}
+
+// WantQuotes mocks base method.
+func (m *MockRepository) WantQuotes(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "WantQuotes", symbols)
+}
+
+// WantQuotes indicates an expected call of WantQuotes.
+func (mr *MockRepositoryMockRecorder) WantQuotes(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WantQuotes", reflect.TypeOf((*MockRepository)(nil).WantQuotes), symbols)
 }

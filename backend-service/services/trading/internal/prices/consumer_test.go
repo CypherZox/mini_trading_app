@@ -279,3 +279,42 @@ func TestStatsConsumer_LogsCandleCounters(t *testing.T) {
 		}
 	})
 }
+
+// Owner decision 2026-12-20: Alpaca refusing quotes reaches the service on the quotes channel.
+func TestUpstream_QuotesRejectionsReachService(t *testing.T) {
+	svc := mocks.NewMockService(gomock.NewController(t))
+	svc.EXPECT().Reject(prices.Rejection{Symbols: []string{"AAPL"}, Reason: prices.RejectLimit, Channel: prices.ChannelQuotes})
+	_ = runUpstream(t, svc, func(h alpaca.StreamHandler) {
+		h.OnQuotesRejected([]string{"AAPL"}, alpaca.RejectLimit)
+	})
+}
+
+// Owner decision 2026-12-20, constitution VI: the stats line counts polled and quotes symbols.
+func TestStatsConsumer_LogsPolledAndQuotes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		svc, hub := mocks.NewMockService(ctrl), mocks.NewMockHub(ctrl)
+		svc.EXPECT().TakeStats().Return(prices.Stats{Polled: 4, QuotesSymbols: 1, UpstreamSymbols: 26})
+		hub.EXPECT().Count().Return(3)
+		core, logs := observer.New(zapcore.DebugLevel)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error)
+		go func() { done <- prices.NewStatsConsumer(svc, hub, zap.New(core)).Run(ctx) }()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		lines := logs.All()
+		if len(lines) != 1 {
+			t.Fatalf("%d lines, want 1", len(lines))
+		}
+		fields := lines[0].ContextMap()
+		for k, v := range map[string]int64{"polled_symbols": 4, "quotes_symbols": 1, "upstream_symbols": 26} {
+			if fields[k] != v {
+				t.Errorf("%s = %v, want %d", k, fields[k], v)
+			}
+		}
+	})
+}

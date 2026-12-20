@@ -25,6 +25,7 @@ export type LiveQuotesReader = Pick<
 /** Each change is one update, whatever the number of symbols. Unchanged symbols keep their object. */
 export interface LiveQuotesStore extends LiveQuotesReader {
   read(symbol: InstrumentSymbol): LiveQuoteState;
+  /** A symbol that already has a price keeps it, so asking again doesn't blank it. */
   startLoading(symbols: readonly InstrumentSymbol[]): void;
   applyQuotes(quotes: readonly LiveQuote[]): void;
   /** Keeps the last price. The next quote clears the error. */
@@ -67,7 +68,10 @@ export function createLiveQuotesStore(): LiveQuotesStore {
 
     startLoading(symbols) {
       const next = new Map(getState().quotes);
-      for (const symbol of symbols) next.set(symbol, LOADING_QUOTE);
+      for (const symbol of symbols) {
+        const current = next.get(symbol);
+        if (current?.quote == null) next.set(symbol, LOADING_QUOTE);
+      }
       setState({ quotes: next });
     },
 
