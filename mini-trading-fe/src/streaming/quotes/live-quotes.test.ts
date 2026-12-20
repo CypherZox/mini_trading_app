@@ -1,0 +1,128 @@
+import { unixMilliseconds } from '@/domain/time';
+import { createLiveQuote, symbol } from '@test/fixtures/domain';
+import { createLiveQuotesHarness } from '@test/helpers/live-quotes';
+import { settlePromises } from '@test/helpers/settle';
+
+const AAPL = symbol('AAPL');
+const MSFT = symbol('MSFT');
+const quotes = (...data: readonly unknown[]) => ({ type: 'quotes', data });
+const refusal = (code: string, ...symbols: readonly string[]) => ({
+  type: 'error',
+  code,
+  message: 'Refused',
+  symbols,
+});
+
+async function setUp() {
+  const harness = createLiveQuotesHarness();
+  const handle = harness.liveQuotes.acquire([AAPL, MSFT]);
+  await harness.connect();
+  return { ...harness, handle };
+}
+
+describe('createLiveQuotes', () => {
+  it('subscribes, loads and shows the first price', async () => {
+    const { store, deliver, subscriptions } = await setUp();
+    expect(subscriptions()).toEqual([{ type: 'subscribe', symbols: ['AAPL', 'MSFT'] }]);
+    expect(store.read(AAPL).status).toBe('loading');
+
+    await deliver({ type: 'snapshot', data: [createLiveQuote()] });
+
+    expect(store.read(AAPL)).toEqual({ status: 'success', quote: createLiveQuote(), error: null });
+    expect(store.read(MSFT).status).toBe('loading');
+  });
+
+  it('keeps prices through a reconnect, and refuses an older snapshot', async () => {
+    const { store, deliver, latest, timer, becomeReady, subscriptions } = await setUp();
+    const newest = createLiveQuote({ asOf: unixMilliseconds(5000), price: 5 });
+    await deliver(quotes(newest));
+
+    latest().drop();
+    expect(store.read(AAPL)).toMatchObject({ status: 'success', quote: newest });
+    timer.advanceBy(1000);
+    await becomeReady();
+    expect(subscriptions()).toEqual([{ type: 'subscribe', symbols: ['AAPL', 'MSFT'] }]);
+
+    await deliver({
+      type: 'snapshot',
+      data: [createLiveQuote({ asOf: unixMilliseconds(4000), price: 4 })],
+    });
+    expect(store.read(AAPL).quote).toEqual(newest);
+  });
+
+  it.each([
+    ['symbol_unavailable', { type: 'unavailable', symbols: ['MSFT'] }],
+    ['symbol_limit', refusal('symbol_limit', 'MSFT')],
+    ['invalid_symbol', refusal('invalid_symbol', 'MSFT')],
+  ])('limits %s to its symbol, until a price arrives', async (code, message) => {
+    const { store, deliver } = await setUp();
+    await deliver(message);
+    expect(store.read(MSFT)).toMatchObject({ status: 'error', quote: null, error: { code } });
+    expect(store.read(AAPL).status).toBe('loading');
+
+    await deliver(quotes(createLiveQuote(), createLiveQuote({ symbol: MSFT })));
+    expect(store.read(AAPL).status).toBe('success');
+    expect(store.read(MSFT)).toMatchObject({ status: 'success', error: null });
+  });
+
+  it('does not let a waiting quote hide a later failure', async () => {
+    const { store, latest, frames } = await setUp();
+    latest().receive(quotes(createLiveQuote()));
+    latest().receive({ type: 'unavailable', symbols: ['AAPL'] });
+    frames.runFrame();
+    expect(store.read(AAPL).status).toBe('error');
+  });
+
+  it('asks again for a refused symbol when another is released', async () => {
+    const { deliver, handle, subscriptions } = await setUp();
+    await deliver(refusal('symbol_limit', 'MSFT'));
+    handle.update([MSFT]);
+    await settlePromises();
+    expect(subscriptions().slice(1)).toEqual([
+      { type: 'unsubscribe', symbols: ['AAPL'] },
+      { type: 'subscribe', symbols: ['MSFT'] },
+    ]);
+  });
+
+  it('forgets released symbols, with their waiting quotes', async () => {
+    const { store, latest, handle, frames, deliver } = await setUp();
+    latest().receive(quotes(createLiveQuote()));
+    handle.release();
+    await settlePromises();
+    expect(store.getState().quotes.size).toBe(0);
+    expect(frames.pendingCount()).toBe(0);
+
+    await deliver(quotes(createLiveQuote()));
+    expect(store.getState().quotes.size).toBe(0);
+  });
+
+  it('cancels the waiting frame when suspended, and restores demand on return', async () => {
+    const { connection, latest, frames, becomeReady, subscriptions } = await setUp();
+    latest().receive(quotes(createLiveQuote()));
+    connection.suspend();
+    expect(frames.pendingCount()).toBe(0);
+
+    connection.resume();
+    await becomeReady();
+    expect(subscriptions()).toEqual([{ type: 'subscribe', symbols: ['AAPL', 'MSFT'] }]);
+  });
+
+  it('listens only while started, and can be started again', async () => {
+    const { liveQuotes, connection, latest, frames, store, becomeReady, subscriptions } =
+      await setUp();
+    latest().receive(quotes(createLiveQuote()));
+    liveQuotes.stop();
+    liveQuotes.stop();
+    expect(frames.pendingCount()).toBe(0);
+    latest().receive(quotes(createLiveQuote()));
+    expect(frames.pendingCount()).toBe(0);
+    expect(store.read(AAPL).status).toBe('loading');
+
+    connection.stop();
+    liveQuotes.start();
+    liveQuotes.start();
+    connection.start();
+    await becomeReady();
+    expect(subscriptions()).toHaveLength(1);
+  });
+});

@@ -2,6 +2,7 @@ import type { LiveQuote } from '@/domain/quotes/live-quote';
 import { normalizeSymbol, type InstrumentSymbol } from '@/domain/symbols/normalize-symbol';
 import { unixMilliseconds } from '@/domain/time';
 import { AppError } from '@/shared/errors/app-error';
+import { isInteger } from '@/shared/validation/is-integer';
 import { isRecord } from '@/shared/validation/is-record';
 import type { ServerMessage } from '@/streaming/protocol/messages';
 
@@ -19,8 +20,8 @@ function decodeQuote(value: unknown): LiveQuote {
     !isNumberOrNull(bid) ||
     !isNumberOrNull(ask) ||
     !isNumberOrNull(previousClose) ||
-    typeof asOf !== 'number' ||
-    typeof sentAt !== 'number' ||
+    !isInteger(asOf) ||
+    !isInteger(sentAt) ||
     (source !== 'ws' && source !== 'api')
   ) {
     throw new Error('Expected a quote');

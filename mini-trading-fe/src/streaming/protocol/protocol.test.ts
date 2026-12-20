@@ -76,6 +76,7 @@ describe('decodeServerMessage', () => {
       JSON.stringify({ type: 'quotes', data: [{ ...quote, [field]: undefined }] }),
     ]),
     ['an invalid quote symbol', JSON.stringify({ type: 'quotes', data: [{ ...quote, symbol: '$' }] })],
+    ['a time with a fraction', JSON.stringify({ type: 'quotes', data: [{ ...quote, asOf: 1.5 }] })],
     ['an unknown status', '{"type":"status","upstream":"secret"}'],
     ['unavailable without symbols', '{"type":"unavailable"}'],
     ['an error without a code', '{"type":"error","message":"secret"}'],
