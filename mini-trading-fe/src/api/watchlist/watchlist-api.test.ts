@@ -45,6 +45,7 @@ describe('watchlist operations', () => {
     ['an item that is not an object', { items: [newest, 'AAPL'] }],
     ['an invalid symbol', { items: [{ ...newest, symbol: '$' }] }],
     ['a missing symbol', { items: [{ ...newest, symbol: undefined }] }],
+    ['a time with a fraction', { items: [{ ...newest, addedAt: 1.5 }] }],
     ['a missing time', { items: [{ ...newest, addedAt: undefined }] }],
   ])('refuses %s', async (_case, body) => {
     expect((await captureAppError(setUp(200, body).api.getWatchlist())).kind).toBe('decoding');

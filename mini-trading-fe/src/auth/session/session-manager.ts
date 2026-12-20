@@ -5,6 +5,7 @@ import { unixMilliseconds, type UnixMilliseconds } from '@/domain/time';
 import { AppError } from '@/shared/errors/app-error';
 import type { Clock } from '@/shared/scheduling/clock';
 import type { CredentialStorage } from '@/storage/credentials/credential-storage';
+import type { AccessGrant, SocketAuthProvider } from '@/streaming/connection/connection-manager';
 
 const DEFAULT_RENEWAL_MARGIN_MS = 30_000;
 const ALREADY_EXPIRED = unixMilliseconds(0);
@@ -14,7 +15,7 @@ export type SessionStatus =
   | { readonly state: 'idle' | 'loading' | 'success' }
   | { readonly state: 'error'; readonly error: AppError };
 
-export interface SessionManager extends AccessTokenProvider {
+export interface SessionManager extends AccessTokenProvider, SocketAuthProvider {
   /** Starts the session, or tries again after an error. Never rejects: see the status. */
   ensureSession(): Promise<void>;
   /** Returns the same object until the status changes. */
@@ -59,6 +60,7 @@ export function createSessionManager({
   let rateLimit: { readonly error: AppError; readonly endsAt: number } | null = null;
   let status: SessionStatus = { state: 'idle' };
   const listeners = new Set<() => void>();
+  const renewalListeners = new Set<(grant: AccessGrant) => void>();
 
   function setStatus(next: SessionStatus): void {
     if (next.state === status.state && next.state !== 'error') return;
@@ -68,9 +70,15 @@ export function createSessionManager({
 
   const isUsable = (expiresAt: UnixMilliseconds) => expiresAt - renewalMarginMs > now();
 
+  const toGrant = ({ accessToken, accessTokenExpiresAt }: Credentials): AccessGrant => ({
+    accessToken,
+    renewAt: unixMilliseconds(accessTokenExpiresAt - renewalMarginMs),
+  });
+
   async function adopt(next: Credentials): Promise<Credentials> {
     // Set first: if saving fails, the next attempt continues from memory.
     credentials = next;
+    for (const listener of [...renewalListeners]) listener(toGrant(next));
     await storage.write(next);
     return next;
   }
@@ -142,17 +150,36 @@ export function createSessionManager({
     return started;
   }
 
+  async function replaceCredentials(rejectedToken: string): Promise<Credentials> {
+    // Anything else means that the rejected token has already been replaced.
+    if (credentials?.accessToken === rejectedToken) {
+      credentials = { ...credentials, accessTokenExpiresAt: ALREADY_EXPIRED };
+    }
+    return getCredentials();
+  }
+
   return {
     async getAccessToken() {
       return (await getCredentials()).accessToken;
     },
 
     async renewAccessToken(rejectedToken) {
-      // Anything else means that the rejected token has already been replaced.
-      if (credentials?.accessToken === rejectedToken) {
-        credentials = { ...credentials, accessTokenExpiresAt: ALREADY_EXPIRED };
-      }
-      return (await getCredentials()).accessToken;
+      return (await replaceCredentials(rejectedToken)).accessToken;
+    },
+
+    async getAccessGrant() {
+      return toGrant(await getCredentials());
+    },
+
+    async renewAccessGrant(rejectedToken) {
+      return toGrant(await replaceCredentials(rejectedToken));
+    },
+
+    onAccessTokenRenewed(listener) {
+      renewalListeners.add(listener);
+      return () => {
+        renewalListeners.delete(listener);
+      };
     },
 
     async ensureSession() {

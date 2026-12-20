@@ -1,3 +1,4 @@
+import { unixMilliseconds } from '@/domain/time';
 import type { ScheduleTimeout } from '@/shared/scheduling/timeout';
 
 /** A timer that moves only when a test advances it. */
@@ -13,6 +14,7 @@ export function createManualTimer() {
 
   return {
     scheduleTimeout,
+    now: () => unixMilliseconds(now),
     pendingCount: () => pending.size,
     advanceBy(durationMs: number) {
       now += durationMs;

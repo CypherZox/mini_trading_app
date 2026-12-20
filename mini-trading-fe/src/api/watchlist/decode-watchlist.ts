@@ -1,13 +1,14 @@
 import { normalizeSymbol } from '@/domain/symbols/normalize-symbol';
 import { unixMilliseconds } from '@/domain/time';
 import type { Watchlist, WatchlistItem } from '@/domain/watchlist/watchlist';
+import { isInteger } from '@/shared/validation/is-integer';
 import { isRecord } from '@/shared/validation/is-record';
 
 function decodeItem(value: unknown): WatchlistItem {
   if (
     !isRecord(value) ||
     typeof value.symbol !== 'string' ||
-    typeof value.addedAt !== 'number'
+    !isInteger(value.addedAt)
   ) {
     throw new Error('Expected a watchlist item');
   }

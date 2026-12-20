@@ -7,6 +7,7 @@ import type {
 } from '@/domain/instruments/instrument';
 import { normalizeSymbol } from '@/domain/symbols/normalize-symbol';
 import { unixMilliseconds } from '@/domain/time';
+import { isInteger } from '@/shared/validation/is-integer';
 import { isRecord } from '@/shared/validation/is-record';
 
 function isSection(value: unknown): value is InstrumentSection {
@@ -15,10 +16,6 @@ function isSection(value: unknown): value is InstrumentSection {
 
 function isKnownWarning(value: unknown): value is InstrumentWarning {
   return value === 'most_active_unavailable';
-}
-
-function isInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value);
 }
 
 function isIntegerAtLeast(value: unknown, minimum: number): value is number {
