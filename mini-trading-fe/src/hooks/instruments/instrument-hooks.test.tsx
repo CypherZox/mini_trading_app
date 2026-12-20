@@ -119,6 +119,8 @@ describe('selective hooks', () => {
     );
     const changed = await renderHook(() => useInstrument(symbol('NVDA')).data, { wrapper });
     await waitFor(() => expect(changed.result.current).toEqual(active));
+    await waitFor(() => expect(symbols.result.current).toBeDefined());
+    await waitFor(() => expect(unrelated.result.current).toBeDefined());
     const rendersBefore = { ...renders };
 
     await refetch();

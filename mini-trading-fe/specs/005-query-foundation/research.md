@@ -21,8 +21,8 @@
 
 ## R4. Focus is shared
 
-- The library's focus and online managers are global, not part of a client. Milestone 011 must
-  connect app state once and disconnect it on cleanup. Retries also wait while the app is inactive.
+- The library's focus and online managers are global, not part of a client. The app lifecycle
+  (milestone 008) connects app state to it, and milestone 011 starts that lifecycle. Retries also wait while the app is inactive.
 
 ## R5. Timing in tests
 

@@ -8,6 +8,8 @@ Backend contract: [auth.openapi.yaml](../../../../specs/003-guest-auth/contracts
 |---|---|---|
 | `getAccessToken()` | HTTP and socket clients | A usable token, establishing the session if needed |
 | `renewAccessToken(rejectedToken)` | HTTP and socket clients | See [003](../../003-http-client/contracts/http-client.md) |
+| `getAccessGrant()`, `renewAccessGrant(rejectedToken)` | Socket client (008) | The same, with the time to renew the token |
+| `onAccessTokenRenewed(listener)` | Socket client (008) | Private notice of each new token, whoever caused it |
 | `ensureSession()` | Startup and retry | Never rejects; the outcome is in the status |
 | `getStatus()`, `subscribe(listener)` | Hooks | Public state; the status object changes only when the state does |
 

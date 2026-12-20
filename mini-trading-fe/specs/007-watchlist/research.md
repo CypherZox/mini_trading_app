@@ -30,5 +30,5 @@
 
 ## R6. Changes while the app is in the background
 
-- A waiting change doesn't start while the app is inactive; Query resumes it on return. Milestone 011
-  must connect app state for this to work on iOS and Android.
+- Query holds only retries in the background, and changes have none. A waiting change is still sent as
+  soon as the one before it finishes. (Corrected in milestone 008: this note said that it waits.)

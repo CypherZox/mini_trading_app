@@ -363,3 +363,48 @@ describe('public status', () => {
     expect(JSON.stringify([session, session.getStatus()])).toBe('[{},{"state":"success"}]');
   });
 });
+
+describe('access grants', () => {
+  const renewAt = (issuedAt: number) => issuedAt + 15 * MINUTE_MS - 30_000;
+
+  it('say when to renew, and renew at that moment', async () => {
+    const { session, authApi, setTime } = await setUp(createCredentials('saved'));
+    await expect(session.getAccessGrant()).resolves.toEqual({
+      accessToken: 'access-saved',
+      renewAt: renewAt(0),
+    });
+
+    setTime(renewAt(0));
+
+    await expect(session.getAccessGrant()).resolves.toEqual({
+      accessToken: 'access-new-1',
+      renewAt: renewAt(renewAt(0)),
+    });
+    expect(authApi.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('replace a rejected token once', async () => {
+    const { session, authApi } = await setUp(createCredentials('saved'));
+    await session.getAccessGrant();
+
+    const grants = await twenty(() => session.renewAccessGrant('access-saved'));
+
+    expect(new Set(grants.map((grant) => grant.accessToken))).toEqual(new Set(['access-new-1']));
+    expect(authApi.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('are announced when anyone renews, until unsubscribed', async () => {
+    const { session } = await setUp(createCredentials('saved'));
+    const listener = jest.fn();
+    const stop = session.onAccessTokenRenewed(listener);
+    await session.getAccessToken();
+    expect(listener).not.toHaveBeenCalled();
+
+    await session.renewAccessToken('access-saved');
+    expect(listener.mock.calls).toEqual([[{ accessToken: 'access-new-1', renewAt: renewAt(0) }]]);
+
+    stop();
+    await session.renewAccessToken('access-new-1');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
