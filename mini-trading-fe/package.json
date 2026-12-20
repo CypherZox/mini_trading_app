@@ -36,7 +36,10 @@
   },
   "devDependencies": {
     "@testing-library/react-native": "^14.1.1",
+    "@types/jest": "30.0.0",
     "@types/react": "~19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -45,12 +48,23 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "lint": "expo lint",
+    "lint": "expo lint . --max-warnings 0",
     "test": "jest",
     "typecheck": "tsc --noEmit"
   },
   "private": true,
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "setupFiles": [
+      "<rootDir>/test/setup/block-network.ts"
+    ],
+    "passWithNoTests": false,
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/example/"
+    ],
+    "modulePathIgnorePatterns": [
+      "<rootDir>/example/"
+    ]
   }
 }
