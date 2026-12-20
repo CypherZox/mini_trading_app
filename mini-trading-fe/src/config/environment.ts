@@ -1,3 +1,5 @@
+import { AppError } from '@/shared/errors/app-error';
+
 export type EnvironmentVariable = 'EXPO_PUBLIC_API_URL' | 'EXPO_PUBLIC_WS_URL';
 
 export type EnvironmentValues = Readonly<Record<EnvironmentVariable, string | undefined>>;
@@ -15,13 +17,17 @@ export interface EnvironmentIssue {
   readonly reason: EnvironmentIssueReason;
 }
 
-export class EnvironmentError extends Error {
+export class EnvironmentError extends AppError {
   readonly issues: readonly EnvironmentIssue[];
 
   constructor(issues: readonly EnvironmentIssue[]) {
     // Names the variables but never their values, in case a secret was pasted into one.
     const summary = issues.map(({ variable, reason }) => `${variable} (${reason})`).join(', ');
-    super(`Invalid environment configuration: ${summary}`);
+    super({
+      kind: 'configuration',
+      code: 'invalid_environment',
+      message: `Invalid environment configuration: ${summary}`,
+    });
     this.name = 'EnvironmentError';
     this.issues = issues;
   }

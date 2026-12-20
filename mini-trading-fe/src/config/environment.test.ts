@@ -4,6 +4,7 @@ import {
   type EnvironmentIssue,
   type EnvironmentValues,
 } from '@/config/environment';
+import { AppError } from '@/shared/errors/app-error';
 
 const validValues: EnvironmentValues = {
   EXPO_PUBLIC_API_URL: 'https://api.example.test',
@@ -109,6 +110,13 @@ describe('createEnvironment', () => {
       { variable: 'EXPO_PUBLIC_API_URL', reason: 'missing' },
       { variable: 'EXPO_PUBLIC_WS_URL', reason: 'unsupported_protocol' },
     ]);
+  });
+
+  it('is an application error in the configuration category', () => {
+    const error = captureError({ ...validValues, EXPO_PUBLIC_API_URL: '' });
+
+    expect(error).toBeInstanceOf(AppError);
+    expect(error).toMatchObject({ kind: 'configuration', code: 'invalid_environment' });
   });
 
   it('does not repeat the rejected value', () => {
