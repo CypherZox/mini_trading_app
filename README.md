@@ -47,7 +47,7 @@ I reviewed every spec and plan before implementation, and a good part of my time
 - never subscribing upstream until a client actually subscribes,
 - moving trading-session logic to the server so the client stays simple.
 
-For the frontend, I used GPT Astra 6.2 to draft the first plan, then iterated with the same Claude + Spec Kit workflow. CodeRabbit reviews every commit on the repository, and [I went through its findings and fixed the valid ones with Grok]. Using different models gave me different views and a way to cross-check facts.
+For the frontend, I used GPT Astra 6.3 to draft the first plan, then iterated with the same Claude + Spec Kit workflow. CodeRabbit reviews every commit on the repository, and I went through its findings and fixed the valid ones with Grok. Using different models gave me different views and a way to cross-check facts.
 ### Limitations
 
 **Shared guest user.** There's no sign-up. Every visitor is signed in as the same guest user, so you all share one watchlist. If another reviewer stars a symbol, you'll see it too. Real accounts were out of scope, but the auth layer is ready for them: short-lived access tokens, rotating refresh tokens, reuse detection that revokes the whole token family, and logout that revokes the refresh token.
