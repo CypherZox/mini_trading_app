@@ -86,3 +86,14 @@ func TestRepository_WantBarsDrivesStreamBarsGroup(t *testing.T) {
 	repo.WantBars([]string{"AAPL", "TSLA"})
 	repo.UnwantBars([]string{"TSLA"})
 }
+
+// Owner decision 2026-12-20: quotes are their own upstream group.
+func TestRepository_WantQuotesDrivesStreamQuotesGroup(t *testing.T) {
+	repo, _, stream := newRepo(t)
+	gomock.InOrder(
+		stream.EXPECT().SubscribeQuotes([]string{"AAPL"}),
+		stream.EXPECT().UnsubscribeQuotes([]string{"AAPL"}),
+	)
+	repo.WantQuotes([]string{"AAPL"})
+	repo.UnwantQuotes([]string{"AAPL"})
+}

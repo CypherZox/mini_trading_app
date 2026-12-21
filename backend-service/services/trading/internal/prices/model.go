@@ -87,16 +87,21 @@ type Rejection struct {
 type Channel int
 
 const (
-	// ChannelPrices is trades and quotes upstream; the default when a client names none.
+	// ChannelPrices is trades upstream; the default when a client names none.
 	ChannelPrices Channel = iota
 	// ChannelBars is bars, updatedBars and dailyBars upstream.
 	ChannelBars
+	// ChannelQuotes is quotes upstream: live bid and ask (owner decision 2026-12-20).
+	ChannelQuotes
 )
 
 // String is the client spelling.
 func (c Channel) String() string {
-	if c == ChannelBars {
+	switch c {
+	case ChannelBars:
 		return "bars"
+	case ChannelQuotes:
+		return "quotes"
 	}
 	return "prices"
 }

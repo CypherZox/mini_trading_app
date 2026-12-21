@@ -49,6 +49,9 @@ func newHandler(t *testing.T) (*mocks.MockStreamHandler, chan event) {
 	h.EXPECT().OnRejected(gomock.Any(), gomock.Any()).AnyTimes().Do(func(s []string, r alpaca.RejectReason) {
 		events <- event{kind: "rejected", symbols: s, reason: r}
 	})
+	h.EXPECT().OnQuotesRejected(gomock.Any(), gomock.Any()).AnyTimes().Do(func(s []string, r alpaca.RejectReason) {
+		events <- event{kind: "quotesRejected", symbols: s, reason: r}
+	})
 	return h, events
 }
 
@@ -98,13 +101,14 @@ func run(t *testing.T, s alpaca.Stream, h alpaca.StreamHandler) {
 
 func wantAction(t *testing.T, got alpacatest.Action, action string, symbols ...string) {
 	t.Helper()
-	if got.Action != action || !slices.Equal(got.Trades, symbols) || !slices.Equal(got.Quotes, symbols) {
-		t.Fatalf("got %+v, want %s of %v on trades and quotes", got, action, symbols)
+	if got.Action != action || !slices.Equal(got.Trades, symbols) || len(got.Quotes) != 0 || len(got.Bars) != 0 {
+		t.Fatalf("got %+v, want %s of %v on trades only", got, action, symbols)
 	}
 }
 
-// R4, dtos.md §1: auth with the configured keys, then one subscribe of both channels.
-func TestStream_AuthThenSubscribesBothChannels(t *testing.T) {
+// R4, dtos.md §1: auth with the configured keys, then one subscribe of trades (feature 006:
+// prices are trades only).
+func TestStream_AuthThenSubscribesTrades(t *testing.T) {
 	fake := alpacatest.NewStream(t)
 	h, events := newHandler(t)
 	startReal(t, fake, h, "MSFT", "AAPL")
@@ -197,7 +201,7 @@ func TestStream_Error400RejectsRequest(t *testing.T) {
 // R2: 405 rejects the request's symbols as over the limit; Alpaca's list is unchanged.
 func TestStream_Error405RejectsLimit(t *testing.T) {
 	fake := alpacatest.NewStream(t)
-	fake.SetLimit(2)
+	fake.SetLimit(1) // AAPL's trades fill it
 	h, events := newHandler(t)
 	s := startReal(t, fake, h, "AAPL")
 	fake.Next(t)
@@ -341,7 +345,7 @@ func (c *fakeConn) handshake(t *testing.T, symbols string) {
 	if got := c.sent(); len(got) != 1 {
 		t.Fatalf("after authenticated, client sent %v, want one subscribe", got)
 	}
-	c.send(fmt.Sprintf(`[{"T":"subscription","trades":%s,"quotes":%s,"bars":[]}]`, symbols, symbols))
+	c.send(fmt.Sprintf(`[{"T":"subscription","trades":%s,"quotes":[],"bars":[]}]`, symbols))
 	synctest.Wait()
 }
 
@@ -425,9 +429,9 @@ func TestStream_OneRequestInFlight(t *testing.T) {
 			t.Fatalf("sent %v while a request was in flight, want nothing", got)
 		}
 
-		c.send(`[{"T":"subscription","trades":["AAPL","MSFT"],"quotes":["AAPL","MSFT"],"bars":[]}]`)
+		c.send(`[{"T":"subscription","trades":["AAPL","MSFT"],"quotes":[],"bars":[]}]`)
 		got := c.sent()
-		if want := `{"action":"subscribe","trades":["NVDA","TSLA"],"quotes":["NVDA","TSLA"]}`; len(got) != 1 || got[0] != want {
+		if want := `{"action":"subscribe","trades":["NVDA","TSLA"]}`; len(got) != 1 || got[0] != want {
 			t.Fatalf("after the reply, sent %v, want [%s]", got, want)
 		}
 	})
@@ -620,10 +624,12 @@ func TestStream_PlainHandlerIgnoresBars(t *testing.T) {
 	}
 }
 
-// subReply is Alpaca's full subscription list for the given prices and bars symbols.
-func subReply(prices, bars string) string {
+// subReply is Alpaca's full subscription list for the given trades and bars symbols.
+func subReply(trades, bars string) string { return subReply3(trades, `[]`, bars) }
+
+func subReply3(trades, quotes, bars string) string {
 	return fmt.Sprintf(`[{"T":"subscription","trades":%s,"quotes":%s,"bars":%s,"updatedBars":%s,"dailyBars":%s}]`,
-		prices, prices, bars, bars, bars)
+		trades, quotes, bars, bars, bars)
 }
 
 // connect plays Alpaca's side up to "authenticated" and returns the client's next request.
@@ -645,7 +651,7 @@ func wantSent(t *testing.T, got []string, want string) {
 }
 
 // R5: a bars request sets the three bar channels to the same sorted list and nothing else; a
-// prices request is byte-for-byte what it was before feature 006.
+// prices request names trades only.
 func TestStream_BarsRequestUsesTheThreeChannels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, _ := newBarHandler(t)
@@ -656,7 +662,7 @@ func TestStream_BarsRequestUsesTheThreeChannels(t *testing.T) {
 		s.Subscribe([]string{"AAPL"})
 		s.SubscribeBars([]string{"TSLA", "MSFT"})
 
-		wantSent(t, connect(t, c), `{"action":"subscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		wantSent(t, connect(t, c), `{"action":"subscribe","trades":["AAPL"]}`)
 		c.send(subReply(`["AAPL"]`, `[]`))
 		wantSent(t, c.sent(), `{"action":"subscribe","bars":["MSFT","TSLA"],"updatedBars":["MSFT","TSLA"],"dailyBars":["MSFT","TSLA"]}`)
 		c.send(subReply(`["AAPL"]`, `["MSFT","TSLA"]`))
@@ -687,7 +693,7 @@ func TestStream_GroupsShareOneRequestInOrder(t *testing.T) {
 		c.sent()
 
 		s.Subscribe([]string{"MSFT"})
-		wantSent(t, c.sent(), `{"action":"subscribe","trades":["MSFT"],"quotes":["MSFT"]}`)
+		wantSent(t, c.sent(), `{"action":"subscribe","trades":["MSFT"]}`)
 		// While MSFT waits for its reply, change everything.
 		s.SubscribeBars([]string{"AMD"})
 		s.Subscribe([]string{"NVDA"})
@@ -698,11 +704,11 @@ func TestStream_GroupsShareOneRequestInOrder(t *testing.T) {
 		}
 
 		c.send(subReply(`["AAPL","MSFT"]`, `["TSLA"]`))
-		wantSent(t, c.sent(), `{"action":"unsubscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		wantSent(t, c.sent(), `{"action":"unsubscribe","trades":["AAPL"]}`)
 		c.send(subReply(`["MSFT"]`, `["TSLA"]`))
 		wantSent(t, c.sent(), `{"action":"unsubscribe","bars":["TSLA"],"updatedBars":["TSLA"],"dailyBars":["TSLA"]}`)
 		c.send(subReply(`["MSFT"]`, `[]`))
-		wantSent(t, c.sent(), `{"action":"subscribe","trades":["NVDA"],"quotes":["NVDA"]}`)
+		wantSent(t, c.sent(), `{"action":"subscribe","trades":["NVDA"]}`)
 		c.send(subReply(`["MSFT","NVDA"]`, `[]`))
 		wantSent(t, c.sent(), `{"action":"subscribe","bars":["AMD"],"updatedBars":["AMD"],"dailyBars":["AMD"]}`)
 	})
@@ -750,20 +756,20 @@ func TestStream_BarsLeftOutAreRejected(t *testing.T) {
 	}
 }
 
-// R2, R5: the fake counts 2 per price symbol and 3 per bars symbol; a bars subscribe past the
+// R2, R5: the fake counts 1 per trades symbol and 3 per bars symbol; a bars subscribe past the
 // limit gets 405 and is rejected as limit; the prices group is untouched.
 func TestStream_Error405OnBarsRejectsLimit(t *testing.T) {
 	fake := alpacatest.NewStream(t)
 	fake.SetLimit(5)
 	h, events := newBarHandler(t)
-	s := startReal(t, fake, h, "AAPL") // 2
+	s := startReal(t, fake, h, "AAPL") // 1
 	fake.Next(t)
 	fake.Next(t)
 	wantState(t, events, alpaca.StreamConnected)
 
-	s.SubscribeBars([]string{"MSFT"}) // 2 + 3 = 5: fits
+	s.SubscribeBars([]string{"MSFT"}) // 1 + 3 = 4: fits
 	wantBarsAction(t, fake.Next(t), "subscribe", "MSFT")
-	s.SubscribeBars([]string{"NVDA"}) // 8: refused
+	s.SubscribeBars([]string{"NVDA"}) // 7: refused
 	wantBarsAction(t, fake.Next(t), "subscribe", "NVDA")
 
 	e := next(t, events)
@@ -825,7 +831,7 @@ func TestStream_ReconnectRestoresBothGroups(t *testing.T) {
 			t.Fatalf("got %+v, want reconnecting", e)
 		}
 
-		wantSent(t, connect(t, c2), `{"action":"subscribe","trades":["AAPL"],"quotes":["AAPL"]}`)
+		wantSent(t, connect(t, c2), `{"action":"subscribe","trades":["AAPL"]}`)
 		c2.send(subReply(`["AAPL"]`, `[]`))
 		wantSent(t, c2.sent(), `{"action":"subscribe","bars":["TSLA"],"updatedBars":["TSLA"],"dailyBars":["TSLA"]}`)
 		select {
@@ -839,4 +845,79 @@ func TestStream_ReconnectRestoresBothGroups(t *testing.T) {
 			t.Fatalf("got %+v, want connected after both groups", e)
 		}
 	})
+}
+
+// --- Owner decision 2026-12-20: quotes are their own group. ---
+
+// Quotes are subscribed on their own, after trades and before bars.
+func TestStream_QuotesGroupIsSeparate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newBarHandler(t)
+		d := newDialer()
+		c := newFakeConn()
+		d.results <- c
+		s := startFake(t, d, h)
+		s.SubscribeBars([]string{"AAPL"})
+		s.SubscribeQuotes([]string{"AAPL"})
+		s.Subscribe([]string{"AAPL", "MSFT"})
+
+		wantSent(t, connect(t, c), `{"action":"subscribe","trades":["AAPL","MSFT"]}`)
+		c.send(subReply3(`["AAPL","MSFT"]`, `[]`, `[]`))
+		wantSent(t, c.sent(), `{"action":"subscribe","quotes":["AAPL"]}`)
+		c.send(subReply3(`["AAPL","MSFT"]`, `["AAPL"]`, `[]`))
+		wantSent(t, c.sent(), `{"action":"subscribe","bars":["AAPL"],"updatedBars":["AAPL"],"dailyBars":["AAPL"]}`)
+		c.send(subReply3(`["AAPL","MSFT"]`, `["AAPL"]`, `["AAPL"]`))
+		if got := c.sent(); len(got) != 0 {
+			t.Fatalf("sent %v after every reply, want nothing", got)
+		}
+
+		s.UnsubscribeQuotes([]string{"AAPL"})
+		wantSent(t, c.sent(), `{"action":"unsubscribe","quotes":["AAPL"]}`)
+	})
+}
+
+// A quotes subscribe past the limit gets 405 and is reported on the quotes group only.
+func TestStream_Error405OnQuotesRejectsLimit(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	fake.SetLimit(1)
+	h, events := newHandler(t)
+	s := startReal(t, fake, h, "AAPL") // 1: full
+	fake.Next(t)
+	fake.Next(t)
+	wantState(t, events, alpaca.StreamConnected)
+
+	s.SubscribeQuotes([]string{"AAPL"})
+	if a := fake.Next(t); a.Action != "subscribe" || !slices.Equal(a.Quotes, []string{"AAPL"}) || len(a.Trades) != 0 {
+		t.Fatalf("got %+v, want a quotes-only subscribe", a)
+	}
+	e := next(t, events)
+	if e.kind != "quotesRejected" || !slices.Equal(e.symbols, []string{"AAPL"}) || e.reason != alpaca.RejectLimit {
+		t.Fatalf("got %+v, want AAPL's quotes rejected over the limit", e)
+	}
+	if got := fake.Subscribed(); !slices.Equal(got, []string{"AAPL"}) {
+		t.Errorf("trades = %v, want [AAPL] untouched", got)
+	}
+}
+
+// A reconnect restores all three groups, in order.
+func TestStream_ReconnectRestoresQuotes(t *testing.T) {
+	fake := alpacatest.NewStream(t)
+	h, events := newBarHandler(t)
+	s := startReal(t, fake, h, "AAPL")
+	s.SubscribeQuotes([]string{"AAPL"})
+	s.SubscribeBars([]string{"AAPL"})
+	want := func() {
+		t.Helper()
+		fake.Next(t) // auth
+		wantAction(t, fake.Next(t), "subscribe", "AAPL")
+		if a := fake.Next(t); !slices.Equal(a.Quotes, []string{"AAPL"}) || len(a.Trades) != 0 {
+			t.Fatalf("got %+v, want AAPL's quotes", a)
+		}
+		wantBarsAction(t, fake.Next(t), "subscribe", "AAPL")
+		wantState(t, events, alpaca.StreamConnected)
+	}
+	want()
+	fake.Drop()
+	wantState(t, events, alpaca.StreamReconnecting)
+	want()
 }

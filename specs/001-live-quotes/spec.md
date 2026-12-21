@@ -30,7 +30,7 @@ A signed-in client subscribes to symbols and receives a price update every time 
 1. **Given** no client is subscribed, **when** the backend runs, **then** it holds no Alpaca symbol subscriptions.
 2. **Given** a client subscribes to `AAPL`, **when** Alpaca sends an `AAPL` trade, **then** the client receives a Quote with the trade price, `basis: "trade"` and `source: "ws"`.
 3. **Given** a client subscribes to `AAPL` and no trade has arrived yet, **when** Alpaca sends an `AAPL` quote, **then** the client receives the midpoint with `basis: "quote"`; **once** a trade arrives, later quotes no longer change the price.
-4. **Given** two clients subscribe to `AAPL`, **then** the backend subscribes to `AAPL` trades and quotes on Alpaca once, and both clients receive each update.
+4. **Given** two clients subscribe to `AAPL`, **then** the backend subscribes to `AAPL` trades on Alpaca once (quotes only while a client asks for them, feature 006), and both clients receive each update.
 5. **Given** the last client subscribed to `AAPL` unsubscribes or disconnects, **then** the backend unsubscribes `AAPL` on Alpaca.
 
 ### Story 2: A price even when the stream is quiet (P1)
@@ -67,8 +67,8 @@ If a subscribed symbol has no price yet, the backend fetches it from Alpaca's sn
 ### Upstream (Alpaca stream)
 - **FR-001** Connect to `wss://stream.data.alpaca.markets/v2/iex` when the **first** client subscription arrives, not at startup.
 - **FR-002** On connect, send `{"action":"auth","key":ALPACA_API_KEY,"secret":ALPACA_SECRET_KEY}` (keys read from `.env`), and wait for `authenticated` before subscribing. Alpaca drops connections that don't authenticate within 10 seconds.
-- **FR-003** Keep one reference count per symbol across all clients. Subscribe to a symbol's `trades` **and** `quotes` on Alpaca when its count goes from 0 to 1; unsubscribe both when it goes from 1 to 0. Nothing is subscribed while no client is subscribed (this replaces `00-architecture.md` §7.1's fixed list).
-- **FR-004** *(Amended by feature 006.)* Never hold more than **30 upstream subscriptions** (the free-plan limit, counted per symbol per channel): a symbol's prices use 2 (`trades`, `quotes`), its candles 3 (`bars`, `updatedBars`, `dailyBars`), each charged once across all clients. A subscribe is admitted symbol by symbol in message order; symbols that don't fit are refused with `symbol_limit`. With prices only this is 15 symbols. See [`006-live-bars/research.md`](../006-live-bars/research.md) R2.
+- **FR-003** Keep one reference count per symbol across all clients. Subscribe to a symbol's `trades` on Alpaca when its count goes from 0 to 1; unsubscribe when it goes from 1 to 0. *(Amended by feature 006, 2026-12-20: `quotes` is a separate opt-in channel with its own count, for live bid and ask.)* Nothing is subscribed while no client is subscribed (this replaces `00-architecture.md` §7.1's fixed list).
+- **FR-004** *(Amended by feature 006, 2026-12-20.)* Never hold more than **30 upstream subscriptions** (the free-plan limit, counted per symbol per channel): a symbol's prices use 1 (`trades`), its quotes 1 (`quotes`), its candles 3 (`bars`, `updatedBars`, `dailyBars`), each charged once across all clients. A subscribe is admitted symbol by symbol in message order. Quotes and candles that don't fit are refused with `symbol_limit` and their channel; prices that don't fit are accepted and priced from the snapshots backfill on every run, and move to the stream, first come first served, when room frees. With prices only, 30 symbols stream. See [`006-live-bars/research.md`](../006-live-bars/research.md) R2.
 - **FR-005** Alpaca sends arrays of messages. Handle each element by its `T`: `t` (trade), `q` (quote), `success`, `subscription`, `error`.
 - **FR-006** Reading from Alpaca never waits on sending to clients (§7.1).
 - **FR-007** On disconnect, reconnect with exponential backoff and jitter, re-authenticate, and resubscribe the current symbol set.

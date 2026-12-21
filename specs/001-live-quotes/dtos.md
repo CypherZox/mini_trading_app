@@ -16,8 +16,9 @@ Every server frame is a **JSON array**. Control messages (`success`, `subscripti
 
 ```json
 {"action":"auth","key":"<ALPACA_API_KEY>","secret":"<ALPACA_SECRET_KEY>"}
-{"action":"subscribe","trades":["AAPL","NVDA"],"quotes":["AAPL","NVDA"]}
-{"action":"unsubscribe","trades":["AAPL"],"quotes":["AAPL"]}
+{"action":"subscribe","trades":["AAPL","NVDA"]}
+{"action":"subscribe","quotes":["AAPL"]}
+{"action":"unsubscribe","trades":["AAPL"]}
 ```
 
 ### Alpaca → client

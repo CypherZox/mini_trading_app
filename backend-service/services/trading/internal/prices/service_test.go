@@ -2,6 +2,7 @@ package prices_test
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -227,22 +228,31 @@ func TestSubscribe_SnapshotHasPricedSymbols(t *testing.T) {
 	f.svc.Subscribe(1, []string{"AAPL"})
 }
 
-// FR-004 (15, plan Spec alignment), research R2: past 15 distinct symbols, new ones are refused
-// for any client; symbols already streaming are still accepted.
+// FR-004 (owner decision 2026-12-20), research R2: 30 distinct symbols stream on trades; past
+// that a new symbol is accepted and tracked but not wanted upstream (it is priced from the
+// snapshots API instead), so nothing is refused.
 func TestSubscribe_CapsDistinctSymbols(t *testing.T) {
 	f := newStrict(t)
-	fifteen := symbolsN("S", 15)
-	f.repo.EXPECT().Want(fifteen)
-	f.expectSubscribe(1, fifteen, noQuotes)
-	if refused := f.svc.Subscribe(1, fifteen); len(refused) != 0 {
-		t.Fatalf("refused %v of the first 15", refused)
+	thirty := numbered("S", 30)
+	f.repo.EXPECT().Want(thirty)
+	f.expectSubscribe(1, thirty, noQuotes)
+	if refused := f.svc.Subscribe(1, thirty); len(refused) != 0 {
+		t.Fatalf("refused %v of the first 30", refused)
 	}
 
-	f.expectSubscribe(2, []string{"SA"}, noQuotes)
-	refused := f.svc.Subscribe(2, []string{"SA", "XX"})
-	if !slices.Equal(refused, []string{"XX"}) {
-		t.Fatalf("refused %v, want [XX]", refused)
+	f.expectSubscribe(2, []string{"S01", "XX"}, noQuotes) // no Want for XX: the mock is strict
+	if refused := f.svc.Subscribe(2, []string{"S01", "XX"}); len(refused) != 0 {
+		t.Fatalf("refused %v, want none", refused)
 	}
+}
+
+// numbered is prefix01, prefix02, … prefixNN.
+func numbered(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s%02d", prefix, i+1)
+	}
+	return out
 }
 
 // FR-025: a disconnect drops every symbol the client held.
@@ -262,8 +272,9 @@ func TestDrop_UnsubscribesEverything(t *testing.T) {
 	f.svc.Apply(trade(101, 0))
 }
 
-// FR-008, research R2: a limit rejection rolls the symbols back and tells their clients.
-func TestReject_LimitRollsBack(t *testing.T) {
+// FR-008 (owner decision 2026-12-20), research R2: a limit rejection on prices moves the
+// symbols to the API poll; their clients keep them and hear nothing.
+func TestReject_LimitDemotesToPolled(t *testing.T) {
 	f := newStrict(t)
 	f.repo.EXPECT().Want([]string{"AAPL", "MSFT"})
 	f.expectSubscribe(1, []string{"AAPL", "MSFT"}, noQuotes)
@@ -271,17 +282,28 @@ func TestReject_LimitRollsBack(t *testing.T) {
 	f.expectSubscribe(2, []string{"MSFT"}, noQuotes)
 	f.svc.Subscribe(2, []string{"MSFT"})
 
-	for _, c := range []uint64{1, 2} {
-		f.hub.EXPECT().Untrack(c, []string{"MSFT"})
-		f.hub.EXPECT().SendError(c, "symbol_limit", []string{"MSFT"})
-	}
-	f.repo.EXPECT().Unwant([]string{"MSFT"})
+	f.repo.EXPECT().Unwant([]string{"MSFT"}) // no hub call: no error, no untrack
 	f.svc.Reject(prices.Rejection{Symbols: []string{"MSFT"}, Reason: prices.RejectLimit})
+	if st := f.svc.TakeStats(); st.Subscriptions != 1 || st.UpstreamSymbols != 1 || st.Polled != 1 {
+		t.Fatalf("stats = %+v, want AAPL streamed and MSFT polled", st)
+	}
 
-	// MSFT is gone; subscribing again starts over.
-	f.repo.EXPECT().Want([]string{"MSFT"})
-	f.expectSubscribe(1, []string{"MSFT"}, noQuotes)
-	f.svc.Subscribe(1, []string{"MSFT"})
+	// MSFT is priced from the snapshots API, and still published to both clients' trackers.
+	f.expectSnapshots([]string{"AAPL", "MSFT"}, map[string]prices.Snapshot{"MSFT": snapFor("MSFT", 410, 0, nil)}, nil)
+	f.hub.EXPECT().Publish(gomock.Any()).Do(func(q prices.Quote) {
+		if q.Symbol != "MSFT" || q.Price != 410 || q.Source != prices.SourceAPI {
+			t.Errorf("published %+v, want MSFT 410 from the api", q)
+		}
+	})
+	f.svc.Backfill(ctx)
+}
+
+// snapFor is a snapshot of sym's trade at t0+d.
+func snapFor(sym string, price float64, d time.Duration, prevClose *float64) prices.Snapshot {
+	return prices.Snapshot{
+		Trade:         &prices.Trade{Symbol: sym, Price: price, Time: at(d), Source: prices.SourceAPI},
+		PreviousClose: prevClose,
+	}
 }
 
 // FR-018, research R3: an invalid rejection makes symbols unavailable, reported once.
@@ -487,13 +509,14 @@ func TestService_CountsTicksWithoutLogging(t *testing.T) {
 	}
 }
 
-// --- Feature 006: capacity in subscriptions (research R2, data-model.md Capacity). ---
+// --- Feature 006: capacity in subscriptions (research R2, data-model.md Capacity; owner
+// decision 2026-12-20: prices are trades only, cost 1; quotes cost 1; candles cost 3). ---
 
 // capacityFixture accepts every repository and hub call and records the upstream wants.
 type capacityFixture struct {
-	svc                prices.Service
-	wants, wantsBars   [][]string
-	tracks, tracksBars map[uint64][][]string
+	svc                           prices.Service
+	wants, wantsBars, wantsQuotes [][]string
+	tracks, tracksBars            map[uint64][][]string
 }
 
 func newCapacity(t *testing.T) *capacityFixture {
@@ -503,8 +526,10 @@ func newCapacity(t *testing.T) *capacityFixture {
 	f := &capacityFixture{tracks: map[uint64][][]string{}, tracksBars: map[uint64][][]string{}}
 	repo.EXPECT().Want(gomock.Any()).AnyTimes().Do(func(s []string) { f.wants = append(f.wants, s) })
 	repo.EXPECT().WantBars(gomock.Any()).AnyTimes().Do(func(s []string) { f.wantsBars = append(f.wantsBars, s) })
+	repo.EXPECT().WantQuotes(gomock.Any()).AnyTimes().Do(func(s []string) { f.wantsQuotes = append(f.wantsQuotes, s) })
 	repo.EXPECT().Unwant(gomock.Any()).AnyTimes()
 	repo.EXPECT().UnwantBars(gomock.Any()).AnyTimes()
+	repo.EXPECT().UnwantQuotes(gomock.Any()).AnyTimes()
 	hub.EXPECT().Track(gomock.Any(), gomock.Any()).AnyTimes().Do(func(id uint64, s []string) { f.tracks[id] = append(f.tracks[id], s) })
 	hub.EXPECT().TrackBars(gomock.Any(), gomock.Any()).AnyTimes().Do(func(id uint64, s []string) { f.tracksBars[id] = append(f.tracksBars[id], s) })
 	hub.EXPECT().Untrack(gomock.Any(), gomock.Any()).AnyTimes()
@@ -526,62 +551,91 @@ func wantRefused(t *testing.T, got []string, want ...string) {
 	}
 }
 
-// FR-016, SC-004: prices only is still 15 symbols, 30 subscriptions.
-func TestCapacity_PricesOnlyIsFifteenSymbols(t *testing.T) {
-	f := newCapacity(t)
-	wantRefused(t, f.svc.Subscribe(1, symbolsN("S", 15)))
-	if got := f.used(t); got != 30 {
-		t.Fatalf("used %d, want 30", got)
+func wantWants(t *testing.T, what string, got [][]string, want ...[]string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s wanted upstream %v, want %v", what, got, want)
 	}
-	wantRefused(t, f.svc.Subscribe(2, []string{"XX"}), "XX")
-	if got := f.used(t); got != 30 {
-		t.Fatalf("after a refusal, used %d, want 30", got)
+	for i := range want {
+		if !slices.Equal(got[i], want[i]) {
+			t.Fatalf("%s wanted upstream %v, want %v", what, got, want)
+		}
 	}
 }
 
-// FR-010, FR-011: a candle symbol costs 3; 26 + 3 = 29 fits, then a price symbol (31) doesn't.
+// FR-016, SC-004: prices only is 30 symbols, 30 subscriptions.
+func TestCapacity_PricesOnlyIsThirtySymbols(t *testing.T) {
+	f := newCapacity(t)
+	wantRefused(t, f.svc.Subscribe(1, numbered("S", 30)))
+	if got := f.used(t); got != 30 {
+		t.Fatalf("used %d, want 30", got)
+	}
+	wantWants(t, "prices", f.wants, numbered("S", 30))
+}
+
+// Owner decision 2026-12-20: a price symbol past the limit is accepted and tracked, not
+// wanted upstream, and counted as polled.
+func TestCapacity_PastThirtyIsPolledNotRefused(t *testing.T) {
+	f := newCapacity(t)
+	f.svc.Subscribe(1, numbered("S", 30))
+	f.wants = nil
+
+	wantRefused(t, f.svc.Subscribe(2, []string{"S01", "XX"}))
+	if len(f.wants) != 0 {
+		t.Errorf("wanted %v upstream, want nothing", f.wants)
+	}
+	if tr := f.tracks[2]; len(tr) != 1 || !slices.Equal(tr[0], []string{"S01", "XX"}) {
+		t.Errorf("client 2 tracks %v, want [S01 XX]", tr)
+	}
+	if st := f.svc.TakeStats(); st.Subscriptions != 30 || st.UpstreamSymbols != 30 || st.Polled != 1 {
+		t.Errorf("stats = %+v, want 30 streamed and 1 polled", st)
+	}
+}
+
+// FR-010, FR-011: a candle symbol costs 3; 27 + 3 = 30 fits, then more candles don't.
 func TestCapacity_CandlesCostThree(t *testing.T) {
 	f := newCapacity(t)
-	wantRefused(t, f.svc.Subscribe(1, symbolsN("S", 13)))
+	f.svc.Subscribe(1, numbered("S", 27))
 	wantRefused(t, f.svc.SubscribeBars(1, []string{"TSLA"}))
-	if got := f.used(t); got != 29 {
-		t.Fatalf("used %d, want 29", got)
-	}
-	wantRefused(t, f.svc.Subscribe(2, []string{"NVDA"}), "NVDA")
-	if got := f.used(t); got != 29 {
-		t.Fatalf("after the refusal, used %d, want 29", got)
-	}
-}
-
-// FR-011: exactly 30 is within the limit; one more candle symbol isn't.
-func TestCapacity_ExactlyThirtyFits(t *testing.T) {
-	f := newCapacity(t)
-	f.svc.Subscribe(1, symbolsN("S", 12))                    // 24
-	wantRefused(t, f.svc.SubscribeBars(1, []string{"AAPL"})) // 27
-	wantRefused(t, f.svc.SubscribeBars(2, []string{"NVDA"})) // 30
 	if got := f.used(t); got != 30 {
 		t.Fatalf("used %d, want 30", got)
 	}
-	wantRefused(t, f.svc.SubscribeBars(2, []string{"AMD"}), "AMD")
+	wantRefused(t, f.svc.SubscribeBars(2, []string{"NVDA"}), "NVDA")
+	wantRefused(t, f.svc.Subscribe(2, []string{"NVDA"})) // prices are polled, never refused
+	if got := f.used(t); got != 30 {
+		t.Fatalf("after the refusal, used %d, want 30", got)
+	}
+}
+
+// Owner decision 2026-12-20: a quotes symbol costs 1, and past the limit it is refused.
+func TestCapacity_QuotesCostOne(t *testing.T) {
+	f := newCapacity(t)
+	f.svc.Subscribe(1, numbered("S", 28))
+	wantRefused(t, f.svc.SubscribeQuotes(1, []string{"S01", "S02", "S03"}), "S03")
+	if got := f.used(t); got != 30 {
+		t.Fatalf("used %d, want 30", got)
+	}
+	wantWants(t, "quotes", f.wantsQuotes, []string{"S01", "S02"})
+	if st := f.svc.TakeStats(); st.QuotesSymbols != 2 {
+		t.Errorf("quotes symbols = %d, want 2", st.QuotesSymbols)
+	}
 }
 
 // FR-011, FR-013: one message is admitted in order; what fits is wanted and tracked, the rest
 // is refused, and a later symbol already counted is still accepted for free.
 func TestCapacity_PartialFitInOneMessage(t *testing.T) {
 	f := newCapacity(t)
-	f.svc.Subscribe(1, symbolsN("S", 12))                  // 24
-	wantRefused(t, f.svc.SubscribeBars(1, []string{"SA"})) // 27
-	f.wants = nil
+	f.svc.Subscribe(1, numbered("S", 24))
+	f.svc.SubscribeBars(1, []string{"AAPL"}) // 27
+	f.wantsBars = nil
 
-	wantRefused(t, f.svc.Subscribe(2, []string{"NEW1", "NEW2", "SB"}), "NEW2")
-	if got := f.used(t); got != 29 {
-		t.Fatalf("used %d, want 29", got)
+	wantRefused(t, f.svc.SubscribeBars(2, []string{"NEW1", "NEW2", "AAPL"}), "NEW2")
+	if got := f.used(t); got != 30 {
+		t.Fatalf("used %d, want 30", got)
 	}
-	if len(f.wants) != 1 || !slices.Equal(f.wants[0], []string{"NEW1"}) {
-		t.Errorf("wanted upstream %v, want only [NEW1]", f.wants)
-	}
-	if tr := f.tracks[2]; len(tr) != 1 || !slices.Equal(tr[0], []string{"NEW1", "SB"}) {
-		t.Errorf("client 2 tracks %v, want [NEW1 SB]", tr)
+	wantWants(t, "bars", f.wantsBars, []string{"NEW1"})
+	if tr := f.tracksBars[2]; len(tr) != 1 || !slices.Equal(tr[0], []string{"NEW1", "AAPL"}) {
+		t.Errorf("client 2 tracks candles %v, want [NEW1 AAPL]", tr)
 	}
 }
 
@@ -594,47 +648,83 @@ func TestCapacity_AlreadyCountedIsFree(t *testing.T) {
 	if got := f.used(t); got != 3 {
 		t.Fatalf("used %d, want 3", got)
 	}
-	if len(f.wantsBars) != 1 {
-		t.Errorf("wanted bars upstream %d times, want once", len(f.wantsBars))
-	}
-	f.svc.Subscribe(2, []string{"TSLA"}) // the prices group is counted on its own
+	wantWants(t, "bars", f.wantsBars, []string{"TSLA"})
+	f.svc.Subscribe(2, []string{"TSLA"}) // each channel is counted on its own
+	f.svc.SubscribeQuotes(2, []string{"TSLA"})
+	f.svc.SubscribeQuotes(1, []string{"TSLA"})
 	if got := f.used(t); got != 5 {
-		t.Fatalf("with TSLA prices too, used %d, want 5", got)
+		t.Fatalf("with TSLA prices and quotes too, used %d, want 5", got)
 	}
 }
 
-// FR-014, FR-005: the last holder's unsubscribe or disconnect frees room at once.
-func TestCapacity_ReleaseFreesRoom(t *testing.T) {
+// FR-014, owner decision 2026-12-20: freed room goes to polled symbols, first come first
+// served; a polled symbol unsubscribed before then is not wanted.
+func TestCapacity_ReleasePromotesPolled(t *testing.T) {
 	f := newCapacity(t)
-	f.svc.Subscribe(1, symbolsN("S", 13))    // 26
-	f.svc.Subscribe(2, []string{"SA"})       // already counted
-	f.svc.SubscribeBars(3, []string{"TSLA"}) // 29
-	wantRefused(t, f.svc.Subscribe(4, []string{"NEW"}), "NEW")
+	f.svc.Subscribe(1, numbered("S", 30))
+	f.svc.Subscribe(2, []string{"P1"})
+	f.svc.Subscribe(3, []string{"P2", "P3"})
+	f.wants = nil
 
-	f.svc.Unsubscribe(1, []string{"SA"}) // client 2 still holds SA
-	wantRefused(t, f.svc.Subscribe(4, []string{"NEW"}), "NEW")
-	f.svc.Unsubscribe(1, []string{"SB"})                // 27
-	wantRefused(t, f.svc.Subscribe(4, []string{"NEW"})) // 29
-	if got := f.used(t); got != 29 {
-		t.Fatalf("used %d, want 29", got)
+	f.svc.Unsubscribe(1, []string{"S01"})
+	wantWants(t, "prices", f.wants, []string{"P1"})
+	f.svc.Unsubscribe(3, []string{"P2"}) // still polled: nothing upstream changes
+	f.svc.Unsubscribe(1, []string{"S02", "S03"})
+	wantWants(t, "prices", f.wants, []string{"P1"}, []string{"P3"})
+	if st := f.svc.TakeStats(); st.Subscriptions != 29 || st.Polled != 0 || st.UpstreamSymbols != 29 {
+		t.Fatalf("stats = %+v, want 29 streamed, none polled", st)
 	}
-
-	f.svc.Drop(3) // releases TSLA's candles: 26
-	f.svc.Drop(4) // releases NEW: 24
-	if got := f.used(t); got != 24 {
-		t.Fatalf("after the drops, used %d, want 24", got)
-	}
-	wantRefused(t, f.svc.SubscribeBars(5, []string{"AMD", "AMC"})) // 30
 }
 
-// SC-004: a detail screen (prices and candles) plus 12 list rows fit together.
-func TestCapacity_DetailScreenAndTwelveRowsFit(t *testing.T) {
+// FR-014, FR-005: releasing candles or quotes, by unsubscribe or disconnect, promotes too.
+func TestCapacity_CandleAndQuoteReleasePromote(t *testing.T) {
 	f := newCapacity(t)
-	wantRefused(t, f.svc.Subscribe(1, symbolsN("R", 12)))
+	f.svc.Subscribe(1, numbered("S", 26))
+	f.svc.SubscribeBars(2, []string{"TSLA"})  // 29
+	f.svc.SubscribeQuotes(3, []string{"S01"}) // 30
+	f.svc.Subscribe(4, []string{"P1", "P2", "P3", "P4"})
+	f.wants = nil
+
+	f.svc.UnsubscribeBars(2, []string{"TSLA"})
+	wantWants(t, "prices", f.wants, []string{"P1", "P2", "P3"})
+	f.svc.Drop(3) // its quotes on S01
+	wantWants(t, "prices", f.wants, []string{"P1", "P2", "P3"}, []string{"P4"})
+	if got := f.used(t); got != 30 {
+		t.Fatalf("used %d, want 30", got)
+	}
+}
+
+// Owner decision 2026-12-20: quotes are released by UnsubscribeQuotes, by unsubscribing the
+// symbol's prices, and by a disconnect.
+func TestCapacity_QuotesReleased(t *testing.T) {
+	f := newCapacity(t)
+	f.svc.Subscribe(1, []string{"AAPL", "MSFT"})
+	f.svc.SubscribeQuotes(1, []string{"AAPL", "MSFT"})
+	f.svc.UnsubscribeQuotes(1, []string{"MSFT"})
+	if got := f.used(t); got != 3 {
+		t.Fatalf("after UnsubscribeQuotes, used %d, want 3", got)
+	}
+	f.svc.Unsubscribe(1, []string{"AAPL"})
+	if st := f.svc.TakeStats(); st.Subscriptions != 1 || st.QuotesSymbols != 0 {
+		t.Fatalf("after unsubscribing AAPL, stats = %+v, want only MSFT's prices", st)
+	}
+	f.svc.Subscribe(2, []string{"NVDA"})
+	f.svc.SubscribeQuotes(2, []string{"NVDA"})
+	f.svc.Drop(2)
+	if got := f.used(t); got != 1 {
+		t.Fatalf("after the drop, used %d, want 1", got)
+	}
+}
+
+// SC-004: a detail screen (prices, quotes and candles: 5) plus 25 list rows fit together.
+func TestCapacity_DetailScreenAndRowsFit(t *testing.T) {
+	f := newCapacity(t)
+	wantRefused(t, f.svc.Subscribe(1, numbered("R", 25)))
 	wantRefused(t, f.svc.Subscribe(2, []string{"TSLA"}))
+	wantRefused(t, f.svc.SubscribeQuotes(2, []string{"TSLA"}))
 	wantRefused(t, f.svc.SubscribeBars(2, []string{"TSLA"}))
-	if got := f.used(t); got != 29 {
-		t.Fatalf("used %d, want 29", got)
+	if st := f.svc.TakeStats(); st.Subscriptions != 30 || st.Polled != 0 {
+		t.Fatalf("stats = %+v, want 30 used and nothing polled", st)
 	}
 }
 
@@ -660,8 +750,8 @@ func TestReject_BarsLimitRollsBackBarsOnly(t *testing.T) {
 	)
 	f.svc.Reject(prices.Rejection{Symbols: []string{"TSLA"}, Reason: prices.RejectLimit, Channel: prices.ChannelBars})
 
-	if got := f.svc.TakeStats(); got.Subscriptions != 2 || got.BarsSymbols != 0 || got.UpstreamSymbols != 1 {
-		t.Fatalf("stats = %+v, want only TSLA's prices counted (2)", got)
+	if got := f.svc.TakeStats(); got.Subscriptions != 1 || got.BarsSymbols != 0 || got.UpstreamSymbols != 1 {
+		t.Fatalf("stats = %+v, want only TSLA's prices counted (1)", got)
 	}
 	// The rollback released the room: TSLA's candles fit again.
 	f.repo.EXPECT().WantBars([]string{"TSLA"})
@@ -669,37 +759,123 @@ func TestReject_BarsLimitRollsBackBarsOnly(t *testing.T) {
 	wantRefused(t, f.svc.SubscribeBars(1, []string{"TSLA"}))
 }
 
-// SC-003, research R11: under any mix of subscribing, unsubscribing and dropping, the count
-// equals 2 per price symbol held plus 3 per candle symbol held, and never passes 30.
+// Owner decision 2026-12-20: a 405 on quotes undoes quotes for every holder, tells them with
+// the quotes channel, and leaves the symbol's prices alone.
+func TestReject_QuotesLimitRollsBackQuotesOnly(t *testing.T) {
+	f := newStrict(t)
+	f.repo.EXPECT().Want([]string{"TSLA"})
+	f.expectSubscribe(1, []string{"TSLA"}, noQuotes)
+	f.svc.Subscribe(1, []string{"TSLA"})
+	f.repo.EXPECT().WantQuotes([]string{"TSLA"})
+	wantRefused(t, f.svc.SubscribeQuotes(1, []string{"TSLA"}))
+	wantRefused(t, f.svc.SubscribeQuotes(2, []string{"TSLA"}))
+
+	gomock.InOrder(
+		f.hub.EXPECT().SendChannelError(uint64(1), "symbol_limit", []string{"TSLA"}, prices.ChannelQuotes),
+		f.hub.EXPECT().SendChannelError(uint64(2), "symbol_limit", []string{"TSLA"}, prices.ChannelQuotes),
+		f.repo.EXPECT().UnwantQuotes([]string{"TSLA"}),
+	)
+	f.svc.Reject(prices.Rejection{Symbols: []string{"TSLA"}, Reason: prices.RejectLimit, Channel: prices.ChannelQuotes})
+
+	if got := f.svc.TakeStats(); got.Subscriptions != 1 || got.QuotesSymbols != 0 || got.UpstreamSymbols != 1 {
+		t.Fatalf("stats = %+v, want only TSLA's prices counted (1)", got)
+	}
+	f.repo.EXPECT().WantQuotes([]string{"TSLA"}) // the room is back
+	wantRefused(t, f.svc.SubscribeQuotes(1, []string{"TSLA"}))
+}
+
+// Owner decision 2026-12-20: a polled symbol is asked for on every backfill run; only a newer
+// trade is published, and once promoted it leaves the poll.
+func TestBackfill_PolledSymbolAskedEveryRun(t *testing.T) {
+	thirty := numbered("S", 30)
+	f := newRelaxed(t, thirty...)
+	f.svc.Subscribe(2, []string{"AAPL"}) // polled
+	first := map[string]prices.Snapshot{"AAPL": snapFor("AAPL", 101, 0, ptr(100))}
+	for _, s := range thirty {
+		first[s] = snapFor(s, 50, 0, ptr(49))
+	}
+	f.expectSnapshots(append([]string{"AAPL"}, thirty...), first, nil)
+	f.svc.Backfill(ctx)
+	f.published = nil
+
+	same := snapFor("AAPL", 101, 0, ptr(100))
+	same.Quote = &prices.QuoteTick{Symbol: "AAPL", Bid: 100.9, Ask: 101.1, Time: at(time.Second), Source: prices.SourceAPI}
+	f.expectSnapshots([]string{"AAPL"}, map[string]prices.Snapshot{"AAPL": same}, nil)
+	f.svc.Backfill(ctx)
+	if len(f.published) != 0 {
+		t.Fatalf("an unchanged trade published %+v, want nothing", f.published)
+	}
+
+	f.expectSnapshots([]string{"AAPL"}, map[string]prices.Snapshot{"AAPL": snapFor("AAPL", 102, time.Second, ptr(100))}, nil)
+	f.svc.Backfill(ctx)
+	if len(f.published) != 1 || f.published[0].Price != 102 || f.published[0].Source != prices.SourceAPI {
+		t.Fatalf("published %+v, want AAPL 102 from the api", f.published)
+	}
+
+	f.svc.Unsubscribe(1, []string{"S01"}) // AAPL is promoted to the stream
+	f.svc.Backfill(ctx)                   // nothing missing: no call (the mock allows none)
+}
+
+// FR-018: a polled symbol that became unavailable is not wanted upstream when resubscribed.
+func TestSubscribe_PolledUnavailableNotWanted(t *testing.T) {
+	f := newStrict(t)
+	thirty := numbered("S", 30)
+	f.repo.EXPECT().Want(thirty)
+	f.expectSubscribe(1, thirty, noQuotes)
+	f.svc.Subscribe(1, thirty)
+	f.expectSubscribe(2, []string{"XX"}, noQuotes)
+	f.svc.Subscribe(2, []string{"XX"})
+
+	f.repo.EXPECT().Snapshots(gomock.Any(), gomock.Any()).Return(noneSnap, nil).Times(unavailableRuns)
+	f.hub.EXPECT().Unavailable(gomock.Any())
+	for range unavailableRuns {
+		f.svc.Backfill(ctx)
+	}
+
+	f.expectSubscribe(3, []string{"XX"}, noQuotes) // no Want: XX is still polled
+	f.svc.Subscribe(3, []string{"XX"})
+}
+
+const unavailableRuns = 5
+
+// SC-003, research R11: under any mix of subscribing, unsubscribing and dropping on all three
+// channels, the count equals 1 per streamed price symbol, 1 per quotes symbol and 3 per candle
+// symbol; it never passes 30; and a price symbol is polled only while no room is left.
 func TestCapacity_RandomWalkNeverExceedsThirty(t *testing.T) {
 	const seed = 20261219
 	rng := rand.New(rand.NewPCG(seed, 0))
 	f := newCapacity(t)
-	symbols := symbolsN("R", 20)
-	held := map[uint64][2]map[string]bool{} // client → [prices, bars]
+	symbols := numbered("R", 40)
+	held := map[uint64][3]map[string]bool{} // client → [prices, bars, quotes]
 	pick := func() []string {
 		out := []string{}
-		for range 1 + rng.IntN(4) {
+		for range 1 + rng.IntN(6) {
 			if s := symbols[rng.IntN(len(symbols))]; !slices.Contains(out, s) {
 				out = append(out, s)
 			}
 		}
 		return out
 	}
-	for step := range 1000 {
+	for step := range 2000 {
 		id := uint64(1 + rng.IntN(5))
 		if held[id][0] == nil {
-			held[id] = [2]map[string]bool{{}, {}}
+			held[id] = [3]map[string]bool{{}, {}, {}}
 		}
-		g := rng.IntN(2)
+		g := rng.IntN(3)
 		syms := pick()
 		switch op := rng.IntN(10); {
 		case op < 6:
 			var refused []string
-			if g == 0 {
+			switch g {
+			case 0:
 				refused = f.svc.Subscribe(id, syms)
-			} else {
+			case 1:
 				refused = f.svc.SubscribeBars(id, syms)
+			case 2:
+				refused = f.svc.SubscribeQuotes(id, syms)
+			}
+			if g == 0 && len(refused) > 0 {
+				t.Fatalf("seed %d, step %d: prices refused %v", seed, step, refused)
 			}
 			for _, s := range syms {
 				if !slices.Contains(refused, s) {
@@ -707,10 +883,16 @@ func TestCapacity_RandomWalkNeverExceedsThirty(t *testing.T) {
 				}
 			}
 		case op < 9:
-			if g == 0 {
+			switch g {
+			case 0:
 				f.svc.Unsubscribe(id, syms)
-			} else {
+				for _, s := range syms {
+					delete(held[id][2], s) // unsubscribing prices releases quotes too
+				}
+			case 1:
 				f.svc.UnsubscribeBars(id, syms)
+			case 2:
+				f.svc.UnsubscribeQuotes(id, syms)
 			}
 			for _, s := range syms {
 				delete(held[id][g], s)
@@ -720,17 +902,23 @@ func TestCapacity_RandomWalkNeverExceedsThirty(t *testing.T) {
 			delete(held, id)
 		}
 
-		union := [2]map[string]bool{{}, {}}
+		union := [3]map[string]bool{{}, {}, {}}
 		for _, h := range held {
-			for g := range 2 {
+			for g := range 3 {
 				for s := range h[g] {
 					union[g][s] = true
 				}
 			}
 		}
-		want := 2*len(union[0]) + 3*len(union[1])
-		if got := f.used(t); got != want || got > 30 {
-			t.Fatalf("seed %d, step %d: used %d, want %d (≤ 30)", seed, step, got, want)
+		st := f.svc.TakeStats()
+		switch {
+		case st.UpstreamSymbols+st.Polled != len(union[0]) || st.BarsSymbols != len(union[1]) || st.QuotesSymbols != len(union[2]):
+			t.Fatalf("seed %d, step %d: stats %+v, want %d prices, %d bars, %d quotes",
+				seed, step, st, len(union[0]), len(union[1]), len(union[2]))
+		case st.Subscriptions != st.UpstreamSymbols+st.QuotesSymbols+3*st.BarsSymbols || st.Subscriptions > 30:
+			t.Fatalf("seed %d, step %d: used %d, stats %+v (≤ 30)", seed, step, st.Subscriptions, st)
+		case st.Polled > 0 && st.Subscriptions != 30:
+			t.Fatalf("seed %d, step %d: %d polled with room left (used %d)", seed, step, st.Polled, st.Subscriptions)
 		}
 	}
 }

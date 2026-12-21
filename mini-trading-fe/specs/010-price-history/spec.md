@@ -38,12 +38,14 @@ A chart loads older bars as the user scrolls back.
 2. **Given** the backend moved the window, **Then** the next request is calculated from the returned window.
 3. **Given** overlapping pages, **Then** each time appears once, in order, with the newer page's version.
 4. **Given** several calls at once, **Then** one request is made.
-5. **Given** the backend reports nothing older, **Then** no request is made.
-6. **Given** an older request fails, **Then** the loaded bars stay, the failure shows separately, and it can be tried again.
+5. **Given** the oldest page reports `hasMore: false`, **Then** no older request is made.
+6. **Given** an empty older window whose page still reports `hasMore: true`, **Then** `hasOlder` stays true and another older request can be made.
+7. **Given** an older request fails, **Then** the loaded bars stay, the failure shows separately, and it can be tried again.
 
 ### Edge Cases
 
 - An "older" page that isn't older is refused, so loading can't repeat forever.
+- An empty window is a success. It ends history only when that page reports `hasMore: false`.
 - `window_too_large` is shown as it is. The app doesn't change the window or resolution to avoid it.
 - Crypto volume can be a fraction.
 

@@ -125,4 +125,85 @@ describe('createLiveQuotes', () => {
     await becomeReady();
     expect(subscriptions()).toHaveLength(1);
   });
+
+  describe('scopes', () => {
+    it('keeps the price of a released symbol while its scope is open, and drops it on close', async () => {
+      const { liveQuotes, store, deliver, connect } = createLiveQuotesHarness();
+      await connect();
+      const scope = liveQuotes.openScope();
+      const handle = scope.acquire([AAPL, MSFT]);
+      await settlePromises();
+      await deliver({ type: 'snapshot', data: [createLiveQuote()] });
+
+      handle.update([MSFT]);
+      await settlePromises();
+      expect(store.read(AAPL)).toMatchObject({ status: 'success', quote: createLiveQuote() });
+
+      handle.release();
+      scope.close();
+      await settlePromises();
+      expect(store.getState().quotes.size).toBe(0);
+    });
+
+    it('shows the kept price while the symbol is asked for again, then refreshes it', async () => {
+      const { liveQuotes, store, deliver, connect, subscriptions } = createLiveQuotesHarness();
+      await connect();
+      const scope = liveQuotes.openScope();
+      const handle = scope.acquire([AAPL]);
+      await settlePromises();
+      await deliver(quotes(createLiveQuote({ price: 10 })));
+      handle.update([]);
+      await settlePromises();
+
+      handle.update([AAPL]);
+      await settlePromises();
+      expect(store.read(AAPL)).toMatchObject({ status: 'success', quote: { price: 10 } });
+      expect(subscriptions().map((message) => (message as { type: string }).type)).toEqual([
+        'subscribe',
+        'unsubscribe',
+        'subscribe',
+      ]);
+
+      await deliver({
+        type: 'snapshot',
+        data: [createLiveQuote({ price: 11, asOf: unixMilliseconds(1797584409000) })],
+      });
+      expect(store.read(AAPL)).toMatchObject({ quote: { price: 11 } });
+    });
+
+    it('keeps a symbol until every scope that saw it is closed', async () => {
+      const { liveQuotes, store, deliver, connect } = createLiveQuotesHarness();
+      await connect();
+      const first = liveQuotes.openScope();
+      const second = liveQuotes.openScope();
+      const firstHandle = first.acquire([AAPL]);
+      const secondHandle = second.acquire([AAPL]);
+      await settlePromises();
+      await deliver(quotes(createLiveQuote()));
+
+      firstHandle.release();
+      first.close();
+      await settlePromises();
+      expect(store.read(AAPL).status).toBe('success');
+
+      secondHandle.release();
+      second.close();
+      await settlePromises();
+      expect(store.read(AAPL).status).toBe('idle');
+    });
+
+    it('opens again when it is asked after closing, as StrictMode does', async () => {
+      const { liveQuotes, store, deliver, connect } = createLiveQuotesHarness();
+      await connect();
+      const scope = liveQuotes.openScope();
+      scope.acquire([AAPL]).release();
+      scope.close();
+      const handle = scope.acquire([AAPL]);
+      await settlePromises();
+      await deliver(quotes(createLiveQuote()));
+      handle.update([]);
+      await settlePromises();
+      expect(store.read(AAPL).status).toBe('success');
+    });
+  });
 });

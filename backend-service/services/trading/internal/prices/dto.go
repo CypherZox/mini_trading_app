@@ -41,7 +41,7 @@ type errorMessage struct {
 	Code    string   `json:"code"`
 	Message string   `json:"message"`
 	Symbols []string `json:"symbols,omitempty"`
-	Channel string   `json:"channel,omitempty"` // "bars" on a bars symbol_limit; absent otherwise
+	Channel string   `json:"channel,omitempty"` // "quotes" or "bars" on a symbol_limit; absent otherwise
 }
 
 type barsMessage struct {

@@ -1,6 +1,6 @@
 # Quickstart: 006 Live candles and subscription capacity
 
-How to check the feature end to end, and the rules the app uses to turn live candles into chart candles. Messages: [`stream.asyncapi.yaml`](../001-live-quotes/contracts/stream.asyncapi.yaml) (0.2.0). History: [`bars.openapi.yaml`](../005-price-history/contracts/bars.openapi.yaml) (0.2.0). Types: [`data-model.md`](./data-model.md).
+How to check the feature end to end, and the rules the app uses to turn live candles into chart candles. Messages: [`stream.asyncapi.yaml`](../001-live-quotes/contracts/stream.asyncapi.yaml) (0.3.0). History: [`bars.openapi.yaml`](../005-price-history/contracts/bars.openapi.yaml) (0.2.0). Types: [`data-model.md`](./data-model.md).
 
 ## 1. Automated checks (no Alpaca)
 
@@ -11,17 +11,19 @@ make generate && gofmt -l . && make vet && make build && make test   # make test
 make test-db
 ```
 
-All feature 001 and 005 tests must pass. None needs editing: the one test asserting the old cap (15 symbols accepted, the 16th refused) gives the same result under the 30-subscription rule (plan *Regressions*). The new tests use the fake stream in `sdk/alpaca/alpacatest` and `testing/synctest`; none connects to Alpaca.
+All feature 001 and 005 tests must pass. The owner approved changing the ones that asserted the old behaviour: prices on trades and quotes, the 15-symbol cap, the prices 405 rollback, and `1Min` being refused (plan *Amendment 2026-12-20*). The new tests use the fake stream in `sdk/alpaca/alpacatest` and `testing/synctest`; none connects to Alpaca.
 
 ## 2. Client rules (for the frontend)
 
 ### Subscribing
 
-The server has 30 market-data subscriptions shared by everyone. A symbol costs 2 on `prices` and 3 on `bars`.
-- **Candles only on the detail screen.** On focus, send `{"type":"subscribe","symbols":[S],"channels":["prices","bars"]}` (5). On blur, send the matching `unsubscribe`.
-- **Lists subscribe to visible rows only** (2 each). Send `subscribe` for rows that come into view, and `unsubscribe` when they leave view or the screen loses focus. In React Native, a `FlatList`'s `onViewableItemsChanged` gives the visible rows, and the navigation focus events give blur.
-- **`symbol_limit`**: show those rows with their REST price and no live updates, and retry later (for example, on the next viewability change). When `channel` is `"bars"`, the chart falls back to live prices only.
-- **No `channels` field** means prices, exactly as before.
+The server has 30 market-data subscriptions shared by everyone. A symbol costs 1 on `prices` (last trades), 1 on `quotes` (live bid and ask) and 3 on `bars`.
+- **Quotes and candles only on the detail screen.** On focus, send `{"type":"subscribe","symbols":[S],"channels":["prices","quotes","bars"]}` (5). On blur, send `{"type":"unsubscribe","symbols":[S],"channels":["prices","bars"]}`; unsubscribing prices also drops the quotes.
+- **Lists subscribe to visible rows only** (1 each). Send `subscribe` for rows that come into view, and `unsubscribe` when they leave view or the screen loses focus. In React Native, a `FlatList`'s `onViewableItemsChanged` gives the visible rows, and the navigation focus events give blur.
+- **Prices are never refused.** Past the limit a symbol is priced from the snapshots API every 2 seconds (`source: "api"`) until room frees; the app needs no special case.
+- **List rows have no live bid and ask.** `bid` and `ask` stay at their last value unless some client holds `quotes` on the symbol.
+- **`symbol_limit`** comes only for `channel: "quotes"` (show bid and ask from the last quote, without live updates) or `channel: "bars"` (the chart falls back to live prices only). Retry on the next focus.
+- **No `channels` field** means prices.
 
 ### Merge rules
 
@@ -75,17 +77,19 @@ make run PORT=<free port>
 - A 1Min window over 2,000 minutes → 400 `window_too_large`.
 - The bars REST call uses Alpaca's data API, not the stream, so it can run while another stream connection is open.
 
+**Checked 2026-12-20** (guest token, port 18095): a 10-minute `1Min` window for AAPL ending on a trading day returned 200 with `resolution: "1Min"` and 10 points, oldest first; `period=1D&resolution=1Min` → 400 `invalid_query`; 2,001 minutes → 400 `window_too_large`. The log had only info lines (migrations, listening, requests, guest sign-in) and no stream connection.
+
 ## 4. Live checks against Alpaca (owner approval first)
 
 These open the account's **only** stream connection (error 406 for anything else connected on the same keys). Run them once, with nothing else streaming, during market hours. Never print keys.
 
-1. **Limit counting (research R2).** Subscribe `bars`, `updatedBars` and `dailyBars` for *n* symbols, together with trades and quotes for *m* symbols:
+1. **Limit counting (research R2).** Subscribe `bars`, `updatedBars` and `dailyBars` for *n* symbols, together with trades for *m* symbols:
    - Find where 405 starts, and confirm that each candle channel counts once per symbol (`barsCost = 3`).
    - If it counts less, lower `barsCost`.
 2. **Daily time (research R3).** Note a `d` element's `t`, and confirm the server sends it as New York midnight, equal to the `time` of today's `1Day` history bar.
 3. **Live equals history (spec SC-002).** For 10 consecutive minutes of AAPL candles received by a client, compare each (after any `revised`) with `1Min` history for the same minutes, fetched two minutes later. Every field should match.
 4. **Corrections.** Over 30 minutes, count `revised: true` candles. Each must have the time of an earlier minute.
-5. **Capacity.** With one client holding 13 price symbols and one bars symbol (29), one more price subscribe gets `symbol_limit`, and Alpaca never answers 405.
-6. **Channels.** A client on `["prices"]` gets no `bars` messages. A client on `["bars"]` gets no `snapshot` and no `quotes`. A third client on both gets both.
+5. **Capacity.** With one client holding 27 price symbols and one bars symbol (30), one more bars subscribe gets `symbol_limit` with `"channel":"bars"`; one more price subscribe gets no error and its quotes arrive with `source: "api"`. Alpaca never answers 405. Unsubscribing one price symbol moves the polled one to `source: "ws"`.
+6. **Channels.** A client on `["prices"]` gets no `bars` messages, and bid and ask don't move. A client on `["bars"]` gets no `snapshot` and no `quotes`. A client on `["prices","quotes","bars"]` gets all three, with live bid and ask.
 
 Record the results of checks 1 and 2 in research.md (R2, R3) and mark them **checked**.

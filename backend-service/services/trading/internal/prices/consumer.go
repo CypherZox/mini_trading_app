@@ -77,6 +77,15 @@ func (c *upstreamConsumer) OnBar(symbol string, kind alpaca.BarKind, b alpaca.Ba
 	c.svc.ApplyBar(bar)
 }
 
+// OnQuotesRejected is Alpaca refusing symbols' quotes; their trades are not affected.
+func (c *upstreamConsumer) OnQuotesRejected(symbols []string, reason alpaca.RejectReason) {
+	r := Rejection{Symbols: symbols, Reason: RejectInvalid, Channel: ChannelQuotes}
+	if reason == alpaca.RejectLimit {
+		r.Reason = RejectLimit
+	}
+	c.svc.Reject(r)
+}
+
 // OnBarsRejected is Alpaca refusing symbols' candles; their prices are not affected.
 func (c *upstreamConsumer) OnBarsRejected(symbols []string, reason alpaca.RejectReason) {
 	r := Rejection{Symbols: symbols, Reason: RejectInvalid, Channel: ChannelBars}
@@ -149,6 +158,8 @@ func (c *statsConsumer) Run(ctx context.Context) error {
 				zap.Int("backfill_symbols", st.BackfillSymbols),
 				zap.Int("unavailable", st.Unavailable),
 				zap.Int("upstream_symbols", st.UpstreamSymbols),
+				zap.Int("polled_symbols", st.Polled),
+				zap.Int("quotes_symbols", st.QuotesSymbols),
 				zap.Int("bars", st.Bars),
 				zap.Int("bars_symbols", st.BarsSymbols),
 				zap.Int("subscriptions", st.Subscriptions),

@@ -153,6 +153,20 @@ func (mr *MockServiceMockRecorder) SubscribeBars(clientID, symbols any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeBars", reflect.TypeOf((*MockService)(nil).SubscribeBars), clientID, symbols)
 }
 
+// SubscribeQuotes mocks base method.
+func (m *MockService) SubscribeQuotes(clientID uint64, symbols []string) []string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubscribeQuotes", clientID, symbols)
+	ret0, _ := ret[0].([]string)
+	return ret0
+}
+
+// SubscribeQuotes indicates an expected call of SubscribeQuotes.
+func (mr *MockServiceMockRecorder) SubscribeQuotes(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeQuotes", reflect.TypeOf((*MockService)(nil).SubscribeQuotes), clientID, symbols)
+}
+
 // TakeStats mocks base method.
 func (m *MockService) TakeStats() prices.Stats {
 	m.ctrl.T.Helper()
@@ -189,4 +203,16 @@ func (m *MockService) UnsubscribeBars(clientID uint64, symbols []string) {
 func (mr *MockServiceMockRecorder) UnsubscribeBars(clientID, symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeBars", reflect.TypeOf((*MockService)(nil).UnsubscribeBars), clientID, symbols)
+}
+
+// UnsubscribeQuotes mocks base method.
+func (m *MockService) UnsubscribeQuotes(clientID uint64, symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UnsubscribeQuotes", clientID, symbols)
+}
+
+// UnsubscribeQuotes indicates an expected call of UnsubscribeQuotes.
+func (mr *MockServiceMockRecorder) UnsubscribeQuotes(clientID, symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeQuotes", reflect.TypeOf((*MockService)(nil).UnsubscribeQuotes), clientID, symbols)
 }

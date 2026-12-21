@@ -51,7 +51,7 @@ func TestParseQuery(t *testing.T) {
 		{"empty period", "AAPL", url.Values{"period": {""}}, bars.Query{}, bars.ErrInvalidPeriod},
 		{"lower-case period", "AAPL", url.Values{"period": {"1d"}}, bars.Query{}, bars.ErrInvalidPeriod},
 		{"unknown resolution", "AAPL", window("2Min", unix(from), unix(to)), bars.Query{}, bars.ErrInvalidResolution},
-		{"1Min is not offered", "AAPL", window("1Min", unix(from), unix(to)), bars.Query{}, bars.ErrInvalidResolution},
+		{"15Min is not offered", "AAPL", window("15Min", unix(from), unix(to)), bars.Query{}, bars.ErrInvalidResolution},
 		{"no resolution", "AAPL", window("-", unix(from), unix(to)), bars.Query{}, bars.ErrInvalidWindow},
 		{"no from", "AAPL", window("5Min", "-", unix(to)), bars.Query{}, bars.ErrInvalidWindow},
 		{"no to", "AAPL", window("5Min", unix(from), "-"), bars.Query{}, bars.ErrInvalidWindow},

@@ -68,6 +68,19 @@ describe('the first page', () => {
     expect(getBars).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps an empty first window when the backend still reports older bars', async () => {
+    const { result, loadOlder, getBars } = await setUpLoaded({
+      ...createBarsPage(1000, 1600, []),
+      hasMore: true,
+    });
+    expect(result.current).toMatchObject({ bars: [], error: null, hasOlder: true });
+
+    getBars.mockResolvedValueOnce(createBarsPage(400, 1000, [createBar(400)]));
+    await loadOlder();
+    await waitFor(() => expect(result.current.bars).toEqual([createBar(400)]));
+    expect(getBars).toHaveBeenCalledTimes(2);
+  });
+
   it('shows a failure, and recovers', async () => {
     const { wrapper } = (() => {
       const getBars = jest.fn<Promise<BarsPage>, []>();
@@ -123,17 +136,23 @@ describe('older pages', () => {
     await loadOlder();
     await waitFor(() => expect(times()).toEqual([300, 600, 1000, 1300]));
 
-    getBars.mockResolvedValueOnce(createBarsPage(-300, 300, []));
+    getBars.mockResolvedValueOnce({ ...createBarsPage(-300, 300, []), hasMore: true });
+    await loadOlder();
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+    expect(times()).toEqual([300, 600, 1000, 1300]);
+
+    getBars.mockResolvedValueOnce(createBarsPage(-900, -300, []));
     await loadOlder();
     await waitFor(() => expect(result.current.hasOlder).toBe(false));
 
     expect(requests().slice(1)).toEqual([
       { resolution: '5Min', from: 400, to: 1000 },
       { resolution: '5Min', from: -300, to: 300 },
+      { resolution: '5Min', from: -900, to: -300 },
     ]);
     expect(times()).toEqual([300, 600, 1000, 1300]);
     await loadOlder();
-    expect(getBars).toHaveBeenCalledTimes(3);
+    expect(getBars).toHaveBeenCalledTimes(4);
   });
 
   it('prefer the newer page where they overlap', async () => {

@@ -147,7 +147,7 @@ Responses are paginated, so follow `next_page_token` until it is null (at most 1
 - An explicit stock window that lies entirely in a closed period moves back to end when the previous session ends, keeping its length. Crypto windows never move.
 - Windows are rounded out to whole bars: stock days and weeks on New York midnight (weeks from Monday), crypto on UTC midnight. The response reports the window actually used.
 - A window over 2,000 bars is refused. Results are kept in memory for 1 hour per symbol, resolution and window; on an Alpaca failure a kept copy is served.
-- **Planned (feature 006):** explicit windows also accept `resolution=1Min` (at most 2,000 minutes), so the app can load the current candle's minutes before live minute candles take over (§7.4). Periods never use it.
+- Explicit windows also accept `resolution=1Min` (at most 2,000 minutes; feature 006), so the app can load the current candle's minutes before live minute candles take over (§7.4). Periods never use it.
 
 ### 6.1 Alpaca endpoints
 
@@ -178,8 +178,8 @@ Two hosts: market data is on `data.alpaca.markets` (`ALPACA_DATA_URL`), and asse
 Feature 001 ([`001-live-quotes`](001-live-quotes/plan.md)). Stocks only; crypto streaming is out of scope for now.
 
 - **On demand.** Nothing is subscribed until a client subscribes to a symbol, and the backend doesn't connect to Alpaca before then. Symbols are reference-counted across clients: subscribed at Alpaca on the first client, unsubscribed after the last one leaves. The connection then stays open.
-- **Trades and quotes** are subscribed for each symbol on the IEX stream, one subscribe or unsubscribe request at a time.
-- **30 subscriptions per account, counted per symbol per channel**, shared by every user (checked 2026-12-19, [001 research R2](001-live-quotes/research.md)). Channel groups: **prices** = `trades` + `quotes` (2 per symbol); **bars** = `bars` + `updatedBars` + `dailyBars` (3 per symbol, planned in feature 006). Each (symbol, group) is charged once on its first subscriber and released after its last. A subscribe is admitted symbol by symbol in message order; what doesn't fit gets `symbol_limit`, so Alpaca never has to refuse. With prices only that is 15 symbols; the detail screen (prices + candles) needs 5 and each visible list row 2, so the app subscribes only to what is on screen.
+- **Trades** are subscribed for each symbol on the IEX stream; **quotes** (live bid and ask) only for symbols a client asks quotes for, such as the detail screen. One subscribe or unsubscribe request at a time.
+- **30 subscriptions per account, counted per symbol per channel**, shared by every user (checked 2026-12-19, [001 research R2](001-live-quotes/research.md)). Channel groups (feature 006, owner decision 2026-12-20): **prices** = `trades` (1 per symbol); **quotes** = `quotes` (1 per symbol); **bars** = `bars` + `updatedBars` + `dailyBars` (3 per symbol). Each (symbol, group) is charged once on its first subscriber and released after its last. A subscribe is admitted symbol by symbol in message order. Quotes and candles that don't fit get `symbol_limit`, so Alpaca never has to refuse. Prices that don't fit are never refused: the symbol is priced by the snapshots backfill on every run (`source: api`) and moves to the stream, first come first served, when room frees. With prices only, 30 symbols stream; the detail screen (prices + quotes + candles) needs 5 and each visible list row 1.
 - **One stream connection per Alpaca account.** A second server, a laptop running `make run`, or an Insomnia stream on the same keys gets error `406` on whichever connects second. Local development should use the `FAKEPACA` test stream (it runs at all hours; development only) or a separate account while the deployed backend is running.
 - **Reading never waits on clients.** The read loop only updates the in-memory price and each client's latest-quote map; Alpaca disconnects slow readers.
 - **Reconnect** with full-jitter backoff (a random delay under a cap that doubles from 1 s to 60 s), re-authenticate, resubscribe the whole set. Clients get `status: reconnecting`, then `live`. Error `402` (bad keys) stops retrying: `status: unavailable` until a restart.
@@ -194,10 +194,10 @@ Feature 001 ([`001-live-quotes`](001-live-quotes/plan.md)). Stocks only; crypto 
 Figures checked on 2026-12-17 at 11:56 UTC. Alpaca's own crypto bars also use quote midpoints, so charts and live prices agree.
 
 - A trade older than the current price is dropped. A trade at the same or a newer time replaces a quote-based price; a quote never replaces a trade-based price, but always updates bid and ask unless it is older than the last quote.
-- **Snapshots backfill.** Every 2 s (`QUOTE_BACKFILL_INTERVAL`), subscribed symbols with no price, or whose previous close isn't known yet, are filled with one `GET /v2/stocks/snapshots?symbols=…&feed=iex` call: `latestTrade`, then `latestQuote`, and `prevDailyBar.c` as the previous close. No call when nothing is missing, so at most 30 calls a minute of the 200 allowed.
+- **Snapshots backfill.** Every 2 s (`QUOTE_BACKFILL_INTERVAL`), subscribed symbols with no price, or whose previous close isn't known yet, and every polled symbol (§7.1 capacity), are filled with one `GET /v2/stocks/snapshots?symbols=…&feed=iex` call: `latestTrade`, then `latestQuote`, and `prevDailyBar.c` as the previous close. No call when nothing is missing, so at most 30 calls a minute of the 200 allowed.
 - **Unavailable symbols.** A symbol still without a price after 5 completed backfill runs (a failed call doesn't count) is reported once as `unavailable` and no longer polled until a client subscribes to it again. Alpaca's stream accepts unknown, crypto and malformed symbols without an error, so they end up here.
 
-### 7.2 Client WebSocket: `/v1/stream` (Built; candles planned in feature 006)
+### 7.2 Client WebSocket: `/v1/stream` (Built, with candles from feature 006)
 
 Contract: [`001-live-quotes/contracts/stream.asyncapi.yaml`](001-live-quotes/contracts/stream.asyncapi.yaml).
 
@@ -206,10 +206,11 @@ Browsers can't set an `Authorization` header on a WebSocket, so the token is the
 | Direction | Message |
 |---|---|
 | Client | `{"type":"auth","token":"..."}`: first, and again with each fresh token |
-| Client | `{"type":"subscribe","symbols":["AAPL"]}`: up to 30 symbols |
-| Client | `{"type":"unsubscribe","symbols":["AAPL"]}`: no reply |
+| Client | `{"type":"subscribe","symbols":["AAPL"]}`: up to 30 symbols; optional `"channels":["prices","quotes","bars"]` (default `["prices"]`) |
+| Client | `{"type":"unsubscribe","symbols":["AAPL"]}`: no reply; takes the same `channels` |
 | Server | `{"type":"ready"}` after the first valid auth, followed by `status` when the upstream isn't live |
-| Server | `{"type":"snapshot","data":[Quote]}` after each subscribe: the requested symbols that have a price |
+| Server | `{"type":"snapshot","data":[Quote]}` after each subscribe that includes prices or quotes: the requested symbols that have a price |
+| Server | `{"type":"bars","data":[Bar]}`: live candles, for clients that subscribed `bars` |
 | Server | `{"type":"quotes","data":[Quote]}` |
 | Server | `{"type":"status","upstream":"live"}`, `"reconnecting"` or `"unavailable"` |
 | Server | `{"type":"unavailable","symbols":["BTCUSD"]}`: these will get no price; sent once until subscribed again |
@@ -220,7 +221,7 @@ type Quote = {
   symbol: string;
   price: number;                // last trade; before the first trade, the quote midpoint
   basis: "trade" | "quote";     // which of the two `price` is
-  bid: number | null;           // latest bid; null when none
+  bid: number | null;           // latest bid; null when none; live only while a client holds quotes
   ask: number | null;
   previousClose: number | null; // previous session's close; null until known
   asOf: number;                 // ms since epoch, Alpaca's time of the trade or quote behind `price`
@@ -233,7 +234,7 @@ type Quote = {
 |---|---|---|
 | `bad_request` | Malformed JSON, unknown `type`, no symbols or more than 30 | Stays open |
 | `invalid_symbol` | Symbols that fail the format check, listed in `symbols`; the rest of the message is still processed | Stays open |
-| `symbol_limit` | The listed symbols don't fit in the 30 upstream subscriptions (§7.1); the others in the message were accepted. Carries `"channel":"bars"` when candles were refused | Stays open |
+| `symbol_limit` | The listed quotes or candle symbols don't fit in the 30 upstream subscriptions (§7.1); the others in the message were accepted. Carries `"channel":"quotes"` or `"channel":"bars"`. Prices are never refused | Stays open |
 | `unauthorized` | Missing, late, invalid or another user's token, or a message before auth | Closed, 1008 |
 | `token_expired` | The token expired without a fresh one | Closed, 1008 |
 
@@ -241,12 +242,12 @@ Other closes: `1008 slow_client` when a client can't keep up (its write takes ov
 
 The server keeps only the latest quote per symbol and sends at most one batch every 100 ms per client. A slow client therefore misses intermediate prices but never builds up a backlog, and never delays other clients.
 
-**Candles (Planned, feature 006: [`006-live-bars`](006-live-bars/plan.md)).**
-- `subscribe` and `unsubscribe` take an optional `channels`: `["prices"]` is the default; `"bars"` adds Alpaca's minute, corrected-minute and daily candles. Prices and candles are subscribed separately.
+**Channels and candles (Built, feature 006: [`006-live-bars`](006-live-bars/plan.md)).**
+- `subscribe` and `unsubscribe` take an optional `channels`: `["prices"]` is the default; `"quotes"` adds live bid and ask (and subscribes prices too); `"bars"` adds Alpaca's minute, corrected-minute and daily candles. Unsubscribing prices also drops the client's quotes on those symbols.
 - Candles arrive as `{"type":"bars","data":[Bar]}` in the same 100 ms batch, before `quotes`. A Bar has `symbol`, `kind` (`minute` or `daily`), `time` (Unix seconds: the minute's start, or New York midnight for daily), `open`, `high`, `low`, `close`, `volume`, `tradeCount`, `vwap` and `revised`.
 - Candles are never dropped for slow clients: each minute arrives in its latest version, with at most 120 waiting per symbol.
 - A bars-only subscribe gets no snapshot; the app loads history at `1Min` (§6).
-- Capacity is counted in subscriptions (§7.1): `symbol_limit` means the 30 are in use; on a bars refusal the error carries `"channel":"bars"`. The app subscribes to candles only on the detail screen.
+- Capacity is counted in subscriptions (§7.1): `symbol_limit` means the 30 are in use, with the refused channel. The app subscribes to quotes and candles only on the detail screen; when they are refused it falls back to prices only.
 
 ### 7.3 Client handling (Decided)
 
@@ -260,7 +261,7 @@ The server keeps only the latest quote per symbol and sends at most one batch ev
 
 Start buffering ticks, request history, then apply buffered ticks newer than the last bar. This avoids a gap between the two.
 
-**With live candles (Planned, feature 006).** The chart subscribes to the symbol's `bars` channel first and buffers candles. It loads the period's history, plus `1Min` bars from the current candle's start to now. Then it applies the buffered candles: a minute replaces any minute with the same time. Merge rules are in [`006-live-bars/quickstart.md`](006-live-bars/quickstart.md) §2.
+**With live candles (Decided; server side built in feature 006).** The chart subscribes to the symbol's `bars` channel first and buffers candles. It loads the period's history, plus `1Min` bars from the current candle's start to now. Then it applies the buffered candles: a minute replaces any minute with the same time. Merge rules are in [`006-live-bars/quickstart.md`](006-live-bars/quickstart.md) §2.
 
 ## 8. Client state ownership (Decided)
 

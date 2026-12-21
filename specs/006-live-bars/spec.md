@@ -30,20 +30,21 @@ A user opens a stock's detail screen. The app loads the chart's history, then su
 
 ### User Story 2 - Subscriptions never exceed the provider's limit (Priority: P1)
 
-Many users share one provider account, which allows 30 subscriptions, counted per symbol per channel. The system counts the subscriptions in use across all clients: 2 per symbol with prices and 3 per symbol with candles. It accepts what fits and refuses the rest with a clear error naming the symbols that didn't fit, so the provider never has to reject a request. Typical use fits easily: the detail screen needs 5, and each visible row of a list needs 2.
+Many users share one provider account, which allows 30 subscriptions, counted per symbol per channel. The system counts the subscriptions in use across all clients: 1 per symbol with prices (trades), 1 per symbol with live bid and ask (quotes) and 3 per symbol with candles. Quotes and candles that don't fit are refused with a clear error naming the symbols and the channel, so the provider never has to reject a request. Prices are never refused: a symbol past the limit gets its price from the snapshots API on every backfill run and moves to the live stream, first come first served, when room frees *(owner decision 2026-12-20)*. Typical use fits easily: the detail screen needs 5, and each visible row of a list needs 1.
 
 **Why this priority**: If the provider rejects a subscription, the live data for everyone on the account becomes unreliable. Counting correctly is as important as the candles themselves.
 
-**Independent Test**: With a fake provider that enforces the 30-subscription limit, subscribe price and candle symbols from several connections until the total reaches 30. The next request is refused for the symbols that don't fit, the provider never answers with a limit error, and freeing subscriptions makes room again.
+**Independent Test**: With a fake provider that enforces the 30-subscription limit, subscribe price, quote and candle symbols from several connections until the total reaches 30. The next quotes or candles request is refused for the symbols that don't fit, the next prices request is polled instead, the provider never answers with a limit error, and freeing subscriptions moves polled symbols to the stream.
 
 **Acceptance Scenarios**:
 
-1. **Given** 12 symbols subscribed to prices (24 subscriptions) and nothing else, **When** a client subscribes to TSLA candles (3 more), **Then** it is accepted: 27 in use.
-2. **Given** 28 in use (14 symbols with prices), **When** a client subscribes to NVDA candles (3 more would make 31), **Then** it is refused with a limit error naming NVDA as a candle subscription, and nothing changes upstream.
-3. **Given** 27 in use, **When** a client subscribes to prices for AMD and INTC in one request, **Then** AMD is accepted (29 in use) and INTC is refused with a limit error naming INTC (it would make 31).
+1. **Given** 24 symbols subscribed to prices (24 subscriptions) and nothing else, **When** a client subscribes to TSLA candles (3 more), **Then** it is accepted: 27 in use.
+2. **Given** 28 in use (28 symbols with prices), **When** a client subscribes to NVDA candles (3 more would make 31), **Then** it is refused with a limit error naming NVDA as a candle subscription, and nothing changes upstream.
+3. **Given** 29 in use, **When** a client subscribes to prices for AMD and INTC in one request, **Then** AMD is streamed (30 in use) and INTC is accepted too, priced from the snapshots API until room frees; no error is sent.
 4. **Given** 27 in use, **When** a client subscribes to NVDA candles, **Then** it is accepted: exactly 30 is within the limit.
 5. **Given** a symbol another client already receives prices for, **When** a second client subscribes to its prices, **Then** no subscription is added and the count doesn't change.
-6. **Given** 15 symbols subscribed to prices and no candles (30 in use), **When** the detail screen asks for candles of one of them, **Then** the candle subscription is refused with a limit error, and its prices keep flowing.
+6. **Given** 30 symbols subscribed to prices and no candles (30 in use), **When** the detail screen asks for candles or quotes of one of them, **Then** that subscription is refused with a limit error naming the channel, and its prices keep flowing.
+7. **Given** 30 in use and INTC polled, **When** the last client of a streamed symbol unsubscribes, **Then** INTC moves to the live stream (30 in use) and stops being polled.
 
 ---
 
@@ -125,13 +126,15 @@ On a daily chart, the last candle is today's. While the market is open, the app 
 
 **Capacity**
 
-- **FR-010**: The system MUST count provider subscriptions, not symbols: 2 for each symbol with prices and 3 for each symbol with candles, across all clients. A symbol with both counts 5.
-- **FR-011**: The total MUST never exceed 30. Before asking the provider, the system MUST accept the requested symbols that fit, in the order listed, and refuse the rest.
-- **FR-012**: Refused symbols MUST get a clear limit error that names them and says which channel (prices or candles) was refused. Accepted symbols in the same request MUST be processed normally.
+*(Amended 2026-12-20, owner decision: prices are trades only; quotes are their own channel; prices past the limit are polled, never refused.)*
+
+- **FR-010**: The system MUST count provider subscriptions, not symbols: 1 for each symbol streamed with prices (trades), 1 for each symbol with quotes (live bid and ask) and 3 for each symbol with candles, across all clients. A symbol with all three counts 5.
+- **FR-011**: The total MUST never exceed 30. Before asking the provider, the system MUST admit the requested symbols in the order listed: what fits is subscribed; quotes and candles that don't fit are refused; prices that don't fit are polled (FR-016).
+- **FR-012**: Refused quotes and candles MUST get a clear limit error that names the symbols and the channel (quotes or bars). Accepted symbols in the same request MUST be processed normally.
 - **FR-013**: A request for something a client or another client already holds MUST NOT add to the count.
-- **FR-014**: Subscriptions MUST be released when the last client holding a symbol's channel unsubscribes or disconnects, and MUST be counted as free immediately.
-- **FR-015**: If the provider rejects a subscription despite these checks, the system MUST refuse those symbols to the clients that asked, with the same limit error, and correct its count.
-- **FR-016**: With prices only, the limit MUST behave as today: 15 symbols.
+- **FR-014**: Subscriptions MUST be released when the last client holding a symbol's channel unsubscribes or disconnects, and MUST be counted as free immediately. Freed room MUST go to polled price symbols first, first come first served. Unsubscribing a symbol's prices also releases the client's quotes on it.
+- **FR-015**: If the provider rejects a quotes or candles subscription despite these checks, the system MUST refuse those symbols to the clients that asked, with the same limit error, and correct its count. If it rejects prices, the symbols MUST be polled instead, without an error.
+- **FR-016**: A price symbol past the limit MUST still be accepted and tracked, and priced from the snapshots API on every backfill run (every 2 seconds); a run publishes it only when its trade is newer. With prices only, 30 symbols stream live.
 
 **Candles**
 
@@ -187,6 +190,6 @@ On a daily chart, the last candle is today's. While the market is open, the app 
 - **"While the market is open"** for daily candles means whenever the provider sends daily updates; the system does not decide market hours for candles.
 - **No snapshot when subscribing to candles.** The app loads what already happened from the history endpoint (User Story 4), and live candles take over from there.
 - **Joining history and live candles is the app's job**: buffer live candles, load history, then keep the live candles newer than the last history bar (architecture §7.4).
-- **Feature 001's limit becomes this rule.** Its "15 symbols" cap is the same rule with prices only (FR-016), so existing clients see no change.
+- **Feature 001's limit becomes this rule.** Its "15 symbols" cap becomes 30 streamed symbols, and past that symbols are polled instead of refused (FR-016). Lists lose live bid and ask: only a client that subscribes to `quotes` gets them.
 - **Depends on** feature 001 (live connection, subscription counting, slow-client rule, status messages) and feature 005 (history endpoint, window rules, caching).
 - **Out of scope:** combining minutes into 5-minute or longer candles, weekly candles from the provider, and crypto.

@@ -509,3 +509,73 @@ func TestHandler_UnsubscribeBarsNoReply(t *testing.T) {
 		hangUp(c, done)
 	})
 }
+
+// --- Owner decision 2026-12-20: the quotes channel (live bid and ask). ---
+
+// A quotes subscribe also subscribes prices, which carry the quote ticks; channels go prices,
+// quotes, bars, whatever order they are named in.
+func TestHandler_QuotesChannelSubscribesPricesToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		gomock.InOrder(
+			f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AAPL"}),
+			f.svc.EXPECT().SubscribeQuotes(gomock.Any(), []string{"AAPL"}),
+		)
+		gomock.InOrder(
+			f.svc.EXPECT().Subscribe(gomock.Any(), []string{"TSLA"}),
+			f.svc.EXPECT().SubscribeQuotes(gomock.Any(), []string{"TSLA"}),
+			f.svc.EXPECT().SubscribeBars(gomock.Any(), []string{"TSLA"}),
+		)
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["AAPL"],"channels":["quotes"]}`)
+		c.send(`{"type":"subscribe","symbols":["TSLA"],"channels":["bars","quotes","prices"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want nothing from the handler itself", types(got))
+		}
+		hangUp(c, done)
+	})
+}
+
+// Refused quotes are named with the quotes channel.
+func TestHandler_QuotesRefusalNamesChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t)
+		f.svc.EXPECT().Subscribe(gomock.Any(), []string{"AAPL"})
+		f.svc.EXPECT().SubscribeQuotes(gomock.Any(), []string{"AAPL"}).Return([]string{"AAPL"})
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"subscribe","symbols":["AAPL"],"channels":["quotes"]}`)
+		got := c.received(t)
+		if len(got) != 1 {
+			t.Fatalf("got %v, want one error", types(got))
+		}
+		if m := got[0].m; m["code"] != "symbol_limit" || m["channel"] != "quotes" || m["symbols"].([]any)[0] != "AAPL" {
+			t.Errorf("error = %v, want symbol_limit for AAPL on channel quotes", m)
+		}
+		hangUp(c, done)
+	})
+}
+
+// Unsubscribing quotes keeps the prices; unsubscribing prices is one call (the service
+// releases the client's quotes on those symbols).
+func TestHandler_UnsubscribeQuotes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHandlerFixture(t) // strict
+		gomock.InOrder(
+			f.svc.EXPECT().UnsubscribeQuotes(gomock.Any(), []string{"AAPL"}),
+			f.svc.EXPECT().Unsubscribe(gomock.Any(), []string{"AAPL"}),
+		)
+		f.svc.EXPECT().Drop(gomock.Any())
+		c, done := f.authed(t)
+
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"],"channels":["quotes"]}`)
+		c.send(`{"type":"unsubscribe","symbols":["AAPL"]}`)
+		if got := c.received(t); len(got) != 0 {
+			t.Fatalf("got %v, want no reply", types(got))
+		}
+		hangUp(c, done)
+	})
+}

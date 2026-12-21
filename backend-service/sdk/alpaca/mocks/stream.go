@@ -53,6 +53,18 @@ func (mr *MockStreamHandlerMockRecorder) OnQuote(symbol, q any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnQuote", reflect.TypeOf((*MockStreamHandler)(nil).OnQuote), symbol, q)
 }
 
+// OnQuotesRejected mocks base method.
+func (m *MockStreamHandler) OnQuotesRejected(symbols []string, reason alpaca.RejectReason) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "OnQuotesRejected", symbols, reason)
+}
+
+// OnQuotesRejected indicates an expected call of OnQuotesRejected.
+func (mr *MockStreamHandlerMockRecorder) OnQuotesRejected(symbols, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OnQuotesRejected", reflect.TypeOf((*MockStreamHandler)(nil).OnQuotesRejected), symbols, reason)
+}
+
 // OnRejected mocks base method.
 func (m *MockStreamHandler) OnRejected(symbols []string, reason alpaca.RejectReason) {
 	m.ctrl.T.Helper()
@@ -199,6 +211,18 @@ func (mr *MockStreamMockRecorder) SubscribeBars(symbols any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeBars", reflect.TypeOf((*MockStream)(nil).SubscribeBars), symbols)
 }
 
+// SubscribeQuotes mocks base method.
+func (m *MockStream) SubscribeQuotes(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SubscribeQuotes", symbols)
+}
+
+// SubscribeQuotes indicates an expected call of SubscribeQuotes.
+func (mr *MockStreamMockRecorder) SubscribeQuotes(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeQuotes", reflect.TypeOf((*MockStream)(nil).SubscribeQuotes), symbols)
+}
+
 // Unsubscribe mocks base method.
 func (m *MockStream) Unsubscribe(symbols []string) {
 	m.ctrl.T.Helper()
@@ -221,4 +245,16 @@ func (m *MockStream) UnsubscribeBars(symbols []string) {
 func (mr *MockStreamMockRecorder) UnsubscribeBars(symbols any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeBars", reflect.TypeOf((*MockStream)(nil).UnsubscribeBars), symbols)
+}
+
+// UnsubscribeQuotes mocks base method.
+func (m *MockStream) UnsubscribeQuotes(symbols []string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "UnsubscribeQuotes", symbols)
+}
+
+// UnsubscribeQuotes indicates an expected call of UnsubscribeQuotes.
+func (mr *MockStreamMockRecorder) UnsubscribeQuotes(symbols any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsubscribeQuotes", reflect.TypeOf((*MockStream)(nil).UnsubscribeQuotes), symbols)
 }

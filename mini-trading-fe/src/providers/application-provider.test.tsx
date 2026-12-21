@@ -89,7 +89,7 @@ describe('ApplicationProvider', () => {
     const app = createTestApplication();
     const runtime = app.createRuntime();
     expect(Object.keys(runtime.session).sort()).toEqual(['getStatus', 'subscribe']);
-    expect(Object.keys(runtime.subscriptions)).toEqual(['acquire']);
+    expect(Object.keys(runtime.subscriptions).sort()).toEqual(['acquire', 'openScope']);
   });
 });
 

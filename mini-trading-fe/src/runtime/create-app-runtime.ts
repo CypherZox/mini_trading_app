@@ -22,8 +22,7 @@ import {
 } from '@/stores/live-quotes/live-quotes-store';
 import { createConnectionManager } from '@/streaming/connection/connection-manager';
 import { createSocketTransport } from '@/streaming/connection/socket-transport';
-import { createLiveQuotes } from '@/streaming/quotes/live-quotes';
-import type { QuoteSubscriptions } from '@/streaming/subscriptions/subscription-manager';
+import { createLiveQuotes, type QuoteScopes } from '@/streaming/quotes/live-quotes';
 
 /** The parts that hooks may reach, and the switch that runs everything. */
 export interface AppRuntime {
@@ -32,7 +31,7 @@ export interface AppRuntime {
   readonly session: SessionStatusSource;
   readonly connectionStore: ConnectionStoreReader;
   readonly liveQuotesStore: LiveQuotesReader;
-  readonly subscriptions: QuoteSubscriptions;
+  readonly subscriptions: QuoteScopes;
   start(): void;
   /** Releases the socket, timers and listeners. It can be started again. */
   stop(): void;
@@ -95,7 +94,7 @@ export function createAppRuntime({ environment, platform }: AppRuntimeDependenci
     session: { getStatus: session.getStatus, subscribe: session.subscribe },
     connectionStore,
     liveQuotesStore,
-    subscriptions: { acquire: liveQuotes.acquire },
+    subscriptions: { acquire: liveQuotes.acquire, openScope: liveQuotes.openScope },
 
     start() {
       // Listens first, so that it can't miss the connection becoming ready.
