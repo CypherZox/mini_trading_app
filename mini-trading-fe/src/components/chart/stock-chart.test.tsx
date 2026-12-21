@@ -229,9 +229,9 @@ describe('the chart', () => {
     expect(chartDom.props?.dom).toMatchObject({ scrollEnabled: false });
   });
 
-  it('uses the WebView that can receive props while it is being created', async () => {
+  it('keeps Expo’s WebView, which has the bridge before the page starts on Android', async () => {
     await setUp();
-    expect(chartDom.props?.dom).toMatchObject({ useExpoDOMWebView: false });
+    expect(chartDom.props?.dom).not.toHaveProperty('useExpoDOMWebView');
   });
 });
 

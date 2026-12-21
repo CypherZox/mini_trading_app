@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -18,6 +18,7 @@ const TABS = [
 ] as const;
 
 type TradeTab = (typeof TABS)[number]['id'];
+const ROW_VIEWABILITY = { itemVisiblePercentThreshold: 50 };
 
 interface Row {
   readonly symbol: InstrumentSymbol;
@@ -33,6 +34,9 @@ interface TradeScreenProps {
 
 export function TradeScreen({ onOpen, isFocused = true }: TradeScreenProps) {
   const [tab, setTab] = useState<TradeTab>('most_active');
+  const [visibleSymbols, setVisibleSymbols] = useState<ReadonlySet<InstrumentSymbol>>(
+    () => new Set(),
+  );
   const instruments = useInstruments();
   const watchlist = useWatchlistSymbols();
 
@@ -57,16 +61,23 @@ export function TradeScreen({ onOpen, isFocused = true }: TradeScreenProps) {
       : 'No most active symbols.'
     : 'No saved symbols.';
 
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: { item: Row }[] }) => {
+      const next = new Set(viewableItems.map(({ item }) => item.symbol));
+      setVisibleSymbols((current) =>
+        current.size === next.size && [...next].every((symbol) => current.has(symbol))
+          ? current
+          : next,
+      );
+    },
+    [],
+  );
+
   return (
     <QuoteScopeBoundary>
       <SafeAreaView style={styles.safe} edges={['left', 'right']}>
-        {/*
-          A virtualized list mounts only the rows near the screen, and each row subscribes to its own
-          price when it mounts. `windowSize={1}` keeps that to the rows on screen, because the backend
-          streams only 15 symbols at once. The cost is that a fast scroll shows blank space briefly.
-          The list never unmounts its first `initialNumToRender` rows (a scroll-to-top shortcut), so
-          that is 1 rather than the default 10, which would hold 10 subscriptions while scrolled away.
-        */}
+        {/* The list renders ahead for a smooth first scroll. Only viewable rows subscribe, so
+            the pinned initial rows do not use the backend's 15-symbol stream limit offscreen. */}
         <FlatList
           testID="trade-list"
           style={styles.scroll}
@@ -79,13 +90,15 @@ export function TradeScreen({ onOpen, isFocused = true }: TradeScreenProps) {
                 symbol={item.symbol}
                 volume={item.volume}
                 onOpen={onOpen}
-                isLive={isFocused}
+                isLive={isFocused && visibleSymbols.has(item.symbol)}
               />
             </ListCardRow>
           )}
           extraData={isFocused}
-          initialNumToRender={1}
-          windowSize={1}
+          initialNumToRender={10}
+          windowSize={2}
+          onViewableItemsChanged={onViewableItemsChanged}
+          viewabilityConfig={ROW_VIEWABILITY}
           ListHeaderComponent={
             <View style={styles.header}>
               <AppText variant="title" style={styles.title}>

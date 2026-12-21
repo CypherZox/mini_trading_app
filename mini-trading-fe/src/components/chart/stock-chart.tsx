@@ -23,9 +23,9 @@ const CHART_THEME = {
 };
 // Constants, so that the chart's element stays the same when only a status changes.
 const DOM_OPTIONS = {
-  // Expo's own WebView (58.0.2) is sent its props before it exists, and each opening of the page
-  // then logs an uncaught error. react-native-webview has no such problem.
-  useExpoDOMWebView: false,
+  // Stay on @expo/dom-webview. react-native-webview installs the bridge with evaluateJavascript,
+  // which on Android can run after the page script. The page then never mounts, and the chart
+  // stays on its spinner. Expo's WebView exposes the bridge before the page starts.
   scrollEnabled: false,
   style: { backgroundColor: color.chartSurface },
 };

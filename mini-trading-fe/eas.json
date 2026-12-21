@@ -1,0 +1,17 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "channel": "preview",
+      "android": { "buildType": "apk" },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://sarwaminitrading-production.up.railway.app",
+        "EXPO_PUBLIC_WS_URL": "wss://sarwaminitrading-production.up.railway.app/v1/stream"
+      }
+    }
+  }
+}

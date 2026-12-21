@@ -97,7 +97,7 @@ Facts marked *installed* were read from `package.json` and the packages on disk.
 
 ## Found while implementing
 
-- **The WebView.** Expo's default `@expo/dom-webview` 58.0.2 logs an uncaught `Unable to find the 'DomWebView' view` on every opening (3 of 3 on an iPhone 17 Pro simulator): Expo's wrapper sends the props before the native view exists. They are sent again later, so nothing is lost, but a red error shows in development. **Decision**: `useExpoDOMWebView: false`, which uses the already installed `react-native-webview`. This replaces the default named in R1.
+- **The WebView.** `useExpoDOMWebView: false` uses `react-native-webview`, which installs `injectedObjectJson` with `evaluateJavascript`. On Android that can run after the page script, so `$$EXPO_DOM_HOST_OS` is missing, the page never mounts, and the chart spinner never leaves. `@expo/dom-webview` adds the same bridge as a JavaScript interface before the page starts. **Decision**: keep the default Expo DOM WebView.
 - **A WebView's page is white**, which showed as a thin line under the chart. The page gets the chart's colour, inside a WebView only.
 - **`olderKey` can overtake its candles**, and one gesture then loaded two older pages in Chrome. See `firstTime` in [contracts/chart.md](./contracts/chart.md).
 - **Weeks need no time zone.** A day is keyed by New York midnight, which is the same date in UTC, and clocks change on Sundays, between two trading weeks. This replaces the calendar helpers in R8.

@@ -22,8 +22,7 @@ interface InstrumentRowProps {
 }
 
 export function InstrumentRow({ symbol, volume, onOpen, isLive = true }: InstrumentRowProps) {
-  // The row asks for its own price while it is mounted. A virtualized list mounts a row only when
-  // it is near the screen, so scrolling is what subscribes and unsubscribes.
+  // The list marks a row live while it is visible, so prefetched rows do not use a price stream.
   useQuoteSubscriptions([symbol], isLive);
   const watchlisted = useIsWatchlisted(symbol);
   const { quote } = useLiveQuote(symbol);
@@ -69,7 +68,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.md,
-    minHeight: 60,
+    // Leave room for the change badge before the first quote arrives, so prices do not resize
+    // rows while the list is measuring and scrolling.
+    minHeight: 72,
     paddingHorizontal: space.lg,
     paddingVertical: space.md,
   },

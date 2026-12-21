@@ -1,4 +1,4 @@
-import { act, fireEvent, render, userEvent, waitFor } from '@testing-library/react-native';
+import { act, render, userEvent, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import type { PropsWithChildren } from 'react';
 
@@ -27,15 +27,28 @@ function wrap(wrapper: ReturnType<typeof createTestApplication>['wrapper']) {
   };
 }
 
+type Rendered = Awaited<ReturnType<typeof render>>;
+
+async function showVisibleRows(rendered: Rendered, names: readonly string[]) {
+  const list = rendered.getByTestId('trade-list');
+  await act(() =>
+    list.props.onViewableItemsChanged({
+      viewableItems: names.map((name) => ({ item: { symbol: symbol(name) } })),
+    }),
+  );
+  await settlePromises();
+}
+
 describe('TradeScreen', () => {
   it('shows the ranked list, live price and watchlist mark', async () => {
     const app = createTestApplication();
     app.backend.reply('GET /v1/watchlist', 200, {
       items: [{ symbol: 'NVDA', addedAt: 1797469140059 }],
     });
-    const { getByText, getByLabelText, queryByText } = await render(<TradeScreen />, {
+    const rendered = await render(<TradeScreen />, {
       wrapper: wrap(app.wrapper),
     });
+    const { getByText, getByLabelText, queryByText } = rendered;
 
     await waitFor(() => expect(getByText('NVDA')).toBeTruthy());
     expect(getByText('Most active today')).toBeTruthy();
@@ -44,6 +57,7 @@ describe('TradeScreen', () => {
     expect(queryByText('BRK.B')).toBeNull();
 
     await app.becomeReady();
+    await showVisibleRows(rendered, ['NVDA']);
     await app.deliver({
       type: 'quotes',
       data: [
@@ -123,94 +137,36 @@ describe('TradeScreen', () => {
       return { app, held };
     }
 
-    type Rendered = Awaited<ReturnType<typeof render>>;
-
-    /**
-     * Jest has no layout, so a list can't tell what is on screen. This reports what a device
-     * would: the list's size, the header, then every mounted row at 61 px.
-     */
-    async function reportLayout(rendered: Rendered, rowNames: readonly string[]) {
-      const { getByText, getByTestId } = rendered;
-      const list = getByTestId('trade-list');
-      const report = async (element: ReturnType<typeof getByText>, y: number, height: number) => {
-        let target: ReturnType<typeof getByText> | null = element;
-        while (target !== null && typeof target.props.onLayout !== 'function') target = target.parent;
-        if (target === null) throw new Error('No layout handler above this element');
-        await fireEvent(target, 'layout', {
-          nativeEvent: { layout: { x: 0, y, width: 390, height } },
-        });
-      };
-      await fireEvent(list, 'layout', {
-        nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } },
-      });
-      await fireEvent(list, 'contentSizeChange', 390, 1900);
-      await report(getByText('Trade'), 0, 300);
-      for (const [index, name] of rowNames.entries()) {
-        await report(getByText(name), 300 + index * 61, 61);
-      }
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      });
-      await settlePromises();
-    }
-
-    async function scrollTo(rendered: Rendered, offset: number) {
-      const list = rendered.getByTestId('trade-list');
-      await fireEvent(list, 'contentSizeChange', 390, 1900);
-      await fireEvent(list, 'scrollBeginDrag', { nativeEvent: { contentOffset: { x: 0, y: 0 } } });
-      await fireEvent.scroll(list, {
-        nativeEvent: {
-          contentOffset: { x: 0, y: offset },
-          contentSize: { width: 390, height: 1900 },
-          layoutMeasurement: { width: 390, height: 844 },
-        },
-      });
-      // The list renders in batches of 10, 50 ms apart.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      });
-      await settlePromises();
-    }
-
-    it('subscribes the rows that are mounted, never more than the backend streams', async () => {
+    it('prefills rows without subscribing until they are visible', async () => {
       const { app, held } = setup();
       const rendered = await render(<TradeScreen />, { wrapper: wrap(app.wrapper) });
-      await waitFor(() => expect(rendered.getByText('S01')).toBeTruthy());
+      await waitFor(() => expect(rendered.getByText('S10')).toBeTruthy());
       await app.becomeReady();
-      await reportLayout(rendered, ['S01']);
+      expect(rendered.getByTestId('trade-list').props.windowSize).toBe(2);
+      expect(held()).toEqual([]);
 
-      expect(rendered.queryByText('S24')).toBeNull();
-      expect(held().length).toBeGreaterThan(1);
-      expect(held().length).toBeLessThanOrEqual(15);
-      expect(held()[0]).toBe('S01');
+      await showVisibleRows(rendered, names('S', 10));
+      expect(held()).toEqual(names('S', 10));
     });
 
-    it('subscribes a row when scrolling mounts it, and drops rows that leave', async () => {
+    it('moves subscriptions when visible rows change', async () => {
       const { app, held } = setup();
       const rendered = await render(<TradeScreen />, { wrapper: wrap(app.wrapper) });
-      await waitFor(() => expect(rendered.getByText('S01')).toBeTruthy());
+      await waitFor(() => expect(rendered.getByText('S10')).toBeTruthy());
       await app.becomeReady();
-      await reportLayout(rendered, ['S01']);
-      const mounted = rendered.queryAllByText(/^S\d\d$/).map((node) => String(node.props.children));
-      await reportLayout(rendered, mounted);
-      expect(held()).not.toContain('S24');
-      expect(held()).toContain('S05');
+      await showVisibleRows(rendered, ['S01', 'S05']);
+      expect(held()).toEqual(['S01', 'S05']);
 
-      await scrollTo(rendered, 1100);
-
-      await waitFor(() => expect(held()).toContain('S24'));
-      expect(held()).not.toContain('S05');
-      expect(held().length).toBeLessThanOrEqual(15);
+      await showVisibleRows(rendered, ['S08', 'S09']);
+      expect(held()).toEqual(['S08', 'S09']);
     });
 
-    it('keeps the price of a row that scrolled away and shows it again on return', async () => {
+    it('keeps the last price when a row leaves and becomes visible again', async () => {
       const { app } = setup();
       const rendered = await render(<TradeScreen />, { wrapper: wrap(app.wrapper) });
-      await waitFor(() => expect(rendered.getByText('S01')).toBeTruthy());
+      await waitFor(() => expect(rendered.getByText('S05')).toBeTruthy());
       await app.becomeReady();
-      await reportLayout(rendered, ['S01']);
-      const mounted = rendered.queryAllByText(/^S\d\d$/).map((node) => String(node.props.children));
-      await reportLayout(rendered, mounted);
+      await showVisibleRows(rendered, ['S05']);
       await app.deliver({
         type: 'quotes',
         data: [
@@ -223,13 +179,8 @@ describe('TradeScreen', () => {
       });
       await waitFor(() => expect(rendered.getByText('$55.55')).toBeTruthy());
 
-      await scrollTo(rendered, 1100);
-      await waitFor(() => expect(rendered.queryByText('S05')).toBeNull());
-      expect(rendered.queryByText('$55.55')).toBeNull();
-
-      await scrollTo(rendered, 0);
-      await waitFor(() => expect(rendered.getByText('S05')).toBeTruthy());
-      // The backend hasn't answered the new subscription yet. The price is the kept one.
+      await showVisibleRows(rendered, ['S08']);
+      await showVisibleRows(rendered, ['S05']);
       expect(rendered.getByText('$55.55')).toBeTruthy();
     });
 
@@ -240,22 +191,23 @@ describe('TradeScreen', () => {
       const { getByRole, getByText } = rendered;
       await waitFor(() => expect(getByText('S01')).toBeTruthy());
       await app.becomeReady();
-      await settlePromises();
+      await showVisibleRows(rendered, ['S01']);
 
       await user.press(getByRole('tab', { name: 'Watchlist' }));
       await waitFor(() => expect(getByText('W01')).toBeTruthy());
-      await reportLayout(rendered, ['W01']);
+      await showVisibleRows(rendered, names('W', 3));
       expect(held()).toEqual(names('W', 3));
     });
 
     it('asks for nothing while another page covers it', async () => {
       const { app, held } = setup();
-      const { getByText, rerender } = await render(<TradeScreen isFocused={false} />, {
+      const rendered = await render(<TradeScreen isFocused={false} />, {
         wrapper: wrap(app.wrapper),
       });
+      const { getByText, rerender } = rendered;
       await waitFor(() => expect(getByText('S01')).toBeTruthy());
       await app.becomeReady();
-      await settlePromises();
+      await showVisibleRows(rendered, ['S01']);
       expect(held()).toEqual([]);
 
       await rerender(<TradeScreen isFocused />);

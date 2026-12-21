@@ -57,7 +57,7 @@ Inbound:
 | `theme` | Colours: background, text, grid, rising, falling |
 | `olderKey` | `symbol\|period\|oldestFrom`. Names the older page that may be asked for, or null |
 | `firstTime` | The oldest candle that page comes before |
-| `dom` | `useExpoDOMWebView: false`, `scrollEnabled: false` and a background |
+| `dom` | Expo's DOM WebView (do not set `useExpoDOMWebView: false`), `scrollEnabled: false` and a background |
 
 ### Order across the bridge
 
