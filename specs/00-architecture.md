@@ -62,9 +62,10 @@ consumer ─┘
 
 ### 4.2 Middleware
 
-- **Every route (Built):** request ID, logging, panic recovery, in that order.
+- **Every route (Built):** request ID, logging, panic recovery, CORS, in that order.
 - **Per route (Built):** each route composes its own chain with `middleware.Chain`.
-- **Still to add (Decided):** CORS, auth, Sentry tracing.
+- **CORS (Built):** browsers on another origin may call the REST API when their host matches `ALLOWED_ORIGINS` (the same host patterns as the stream). Allowed responses echo that origin, never `*`, and expose `X-Request-ID` and `Retry-After`. A missing or disallowed `Origin` gets no CORS headers; the API never answers 403 for CORS. Preflight `OPTIONS` is answered with 204 and does not reach the mux. Native apps send no `Origin` and need no setting.
+- **Still to add (Decided):** auth, Sentry tracing.
 
 ### 4.3 Scaling
 
@@ -310,7 +311,7 @@ The composite key makes adding the same symbol twice harmless.
 
 ## 12. Configuration
 
-**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`, `ALPACA_STREAM_URL` (default `wss://stream.data.alpaca.markets/v2/iex`), `QUOTE_BACKFILL_INTERVAL` (default `2s`), `ALLOWED_ORIGINS` (comma-separated browser origins for `/v1/stream`; empty by default).
+**Built:** `PORT`, `LOG_LEVEL`, `GUEST_RATE_PER_MINUTE`, `GUEST_RATE_BURST`, `TRUSTED_PROXIES`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` (both required), `ALPACA_DATA_URL`, `ALPACA_TRADING_URL`, `ALPACA_STREAM_URL` (default `wss://stream.data.alpaca.markets/v2/iex`), `QUOTE_BACKFILL_INTERVAL` (default `2s`), `ALLOWED_ORIGINS` (comma-separated browser origins for the REST API and `/v1/stream`; empty by default).
 **Built (feature 003):** `DATABASE_URL` and `JWT_SIGNING_KEY` (both required; secrets), `ACCESS_TOKEN_TTL` (default `15m`), `REFRESH_TOKEN_TTL` (default `720h`, must be longer than the access TTL), `REFRESH_RATE_PER_MINUTE` (default 30) and `REFRESH_RATE_BURST` (default 10).
 
 Secrets live only in the backend's environment. Anything named `EXPO_PUBLIC_*` ships in the app and is public.

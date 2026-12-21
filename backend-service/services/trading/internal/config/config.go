@@ -32,7 +32,7 @@ type Config struct {
 	AlpacaStreamURL string
 	// QuoteBackfillInterval is how often symbols without a price are filled from snapshots.
 	QuoteBackfillInterval time.Duration
-	// AllowedOrigins are extra browser origins (host patterns) allowed to open /v1/stream.
+	// AllowedOrigins are extra browser origins (host patterns) allowed to call the REST API and open /v1/stream.
 	AllowedOrigins []string
 
 	DatabaseURL string
