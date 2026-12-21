@@ -1,0 +1,15 @@
+# Secrets never go into the image; production values come from the platform's variables.
+.env
+.env.*
+!.env.example
+
+# Local tooling, build output and docs that the image doesn't need.
+.git
+.claude
+.specify
+bin/
+coverage/
+*.test
+*.out
+*.log
+docker-compose.yml
