@@ -10,7 +10,7 @@ Taken from node `1:2`. The Figma file defines no variables or styles, so values 
 | `space.iconButton` | 44 | Round header buttons |
 | `space.detailTop` | 96 | Top padding. Matches the Trade title (56 + 40) |
 | `space.detailGap` | 18 | Gap between header, price, chart and stats |
-| `space.chartHeight` | 292 | Empty chart frame height |
+| `space.chartHeight` | 292 | Chart frame height (drawn by feature 014) |
 | `type.detailSymbol` | Mulish ExtraBold 18, tracking 0.54 | Header symbol |
 | `type.detailPrice` | Mulish ExtraBold 36 / 42, tracking −0.36 | Large price |
 | `type.detailChange` | Mulish Bold 14 | Change pill text |

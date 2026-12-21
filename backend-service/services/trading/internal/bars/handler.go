@@ -15,10 +15,10 @@ import (
 // Messages from the contract.
 const (
 	msgInvalidSymbol     = `Use 1 to 15 letters, digits, "." or "-".`
-	msgInvalidQuery      = "Send either a period, or a resolution with from and to."
+	msgInvalidQuery      = "Send a period, a resolution with from and to, or a resolution with before."
 	msgInvalidPeriod     = "Use one of 1D, 1W, 1M, 3M, 1Y, 5Y."
 	msgInvalidResolution = "Use one of 1Min, 5Min, 30Min, 1Hour, 1Day, 1Week."
-	msgInvalidWindow     = "from and to must be Unix seconds, with from before to and to not in the future."
+	msgInvalidWindow     = "Use Unix seconds with from earlier than to, or a positive before cursor. Do not request a future end."
 	msgWindowTooLarge    = "That window holds more than 2000 bars. Ask for a shorter window or a larger resolution."
 	msgBusy              = "Market data is busy. Try again in a moment."
 	msgUnavailable       = "Couldn't load the chart. Try again."

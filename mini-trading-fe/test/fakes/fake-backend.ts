@@ -9,7 +9,7 @@ import { createCredentials } from '@test/fixtures/credentials';
 export function createFakeBackend(now: Clock) {
   const requests: string[] = [];
   const urls: string[] = [];
-  const replies = new Map<string, () => FetchResponse | Promise<FetchResponse>>();
+  const replies = new Map<string, (query: URLSearchParams) => FetchResponse | Promise<FetchResponse>>();
   let issued = 0;
   let current: Credentials | null = null;
   let watchlist: readonly string[] = [];
@@ -30,7 +30,7 @@ export function createFakeBackend(now: Clock) {
     requests.push(request);
     urls.push(url);
     const reply = replies.get(request);
-    if (reply !== undefined) return reply();
+    if (reply !== undefined) return reply(new URL(url).searchParams);
     if (path === '/v1/auth/guest') return issue();
     if (path === '/v1/auth/refresh') {
       const isCurrent = body === JSON.stringify({ refreshToken: current?.refreshToken });
@@ -58,6 +58,14 @@ export function createFakeBackend(now: Clock) {
     /** Answers this request with this from now on. */
     reply(request: string, status: number, body: unknown) {
       replies.set(request, () => jsonResponse(status, body));
+    },
+    /** Answers this request from now on, depending on its query. */
+    replyTo(request: string, answer: (query: URLSearchParams) => unknown) {
+      replies.set(request, (query) => jsonResponse(200, answer(query)));
+    },
+    /** Answers this request, from now on, when the promise settles. */
+    replyLater(request: string, answer: Promise<FetchResponse>) {
+      replies.set(request, () => answer);
     },
     /** The request arrives, but its answer is lost. */
     loseAnswer(request: string) {

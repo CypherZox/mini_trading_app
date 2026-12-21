@@ -29,7 +29,8 @@ src/app/_layout.tsx
 | `useAddToWatchlist()`, `useRemoveFromWatchlist()` | Changes to the watchlist |
 | `useWatchlistMutationState(symbol)` | Whether a change is waiting or failed |
 | `usePriceHistory(symbol, period)` | Bars, and `loadOlder()` |
-| `useQuoteSubscriptions(symbols, active)` | Nothing: it asks for live prices |
+| `useStockChart(symbol, period, isActive)` | Everything one chart needs. See below |
+| `useQuoteSubscriptions(symbols, active, channels?)` | Nothing: it asks for live prices, and other channels for a page about one symbol |
 | `useLiveQuote(symbol)`, `usePriceChange(symbol)` | The live price of one symbol |
 | `useSessionStatus()`, `useConnectionStatus()`, `useUpstreamStatus()` | Sign-in, our connection, and the backend's market data |
 
@@ -42,7 +43,7 @@ function List({ symbols }: { symbols: readonly InstrumentSymbol[] }) {
 }
 
 function Row({ symbol }: { symbol: InstrumentSymbol }) {
-  // The row asks for its own price while mounted, because the backend streams 15 symbols at once.
+  // The row asks for its own price while mounted, because the backend's live prices are limited.
   useQuoteSubscriptions([symbol], true);
   // Renders only when this symbol's price changes.
   const { quote } = useLiveQuote(symbol);
@@ -53,6 +54,37 @@ function Row({ symbol }: { symbol: InstrumentSymbol }) {
 ### Keeping prices while a page is open
 
 Wrap a page in `QuoteScopeBoundary`. A symbol that a row asked for keeps its last price in the store after the row is released (it scrolled away), so the price is still there when it returns, and the next snapshot refreshes it. The prices are dropped when the page unmounts. Outside a boundary, a released symbol is forgotten at once. A kept price is stale until the symbol is subscribed again.
+
+## The stock chart
+
+`StockChart` draws what `useStockChart` gives it. Candles don't pass through React:
+
+```text
+Query (history) ─┐
+                 ├─ chart coordinator ── one batch per frame ── StockChartDom (Lightweight Charts)
+connection ──────┘
+```
+
+| Part | Job |
+|---|---|
+| `src/domain/chart` | Rules without side effects: minutes, buckets, merging, combining |
+| `src/streaming/chart/chart-coordinator.ts` | Joins one symbol's history with its live data |
+| `src/components/chart/stock-chart-dom.tsx` | The web page that holds the chart. A WebView on iOS and Android |
+| `src/components/chart/stock-chart.tsx` | The frame, and every state drawn over it |
+
+- **Focus:** the page asks for `prices`, `quotes` and `bars` only while it is in front. A list row that
+  needs the same price keeps it. A refused channel is asked for again on the next visit.
+- **Older history** uses `resolution` and `before` set to the oldest page's returned `from`.
+  When fewer than ten candles remain to the left, a backward gesture requests up to 200 earlier
+  candles across gaps. A refresh queues one scroll. A failed page waits for “Try again”.
+  “No older prices” appears at the oldest visible candle only after the backend confirms exhaustion.
+  Deploy the cursor-capable bars API (0.3.0) before updating the app. Fixed windows still supply live candle parts.
+- **Live candles:** prices move only the minute that is still open. Its finished candle then replaces
+  it, and so does a later correction. 5-minute, 30-minute and 1-hour candles are built from minutes,
+  and weeks from days. Daily and weekly candles move with the backend's daily candle, not with prices.
+- **After an interruption:** finished minutes aren't sent again, so they are loaded, from the last
+  minute held. If that is more than 2,000 minutes, the period is loaded again.
+- **What can be missing:** each state is shown by itself over the chart, and the history stays.
 
 ## Configuration
 

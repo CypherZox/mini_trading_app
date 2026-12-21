@@ -1,3 +1,5 @@
+import { decodeBar } from '@/api/history/decode-bar';
+import type { LiveCandle } from '@/domain/chart/live-candle';
 import type { LiveQuote } from '@/domain/quotes/live-quote';
 import { normalizeSymbol, type InstrumentSymbol } from '@/domain/symbols/normalize-symbol';
 import { unixMilliseconds } from '@/domain/time';
@@ -39,6 +41,21 @@ function decodeQuote(value: unknown): LiveQuote {
   };
 }
 
+function decodeCandle(value: unknown): LiveCandle {
+  const bar = decodeBar(value);
+  if (!isRecord(value)) throw new Error('Expected a candle');
+  const { symbol, kind, revised } = value;
+  const normalizedSymbol = typeof symbol === 'string' ? normalizeSymbol(symbol) : null;
+  if (
+    normalizedSymbol === null ||
+    (kind !== 'minute' && kind !== 'daily') ||
+    typeof revised !== 'boolean'
+  ) {
+    throw new Error('Expected a candle');
+  }
+  return { ...bar, symbol: normalizedSymbol, kind, revised };
+}
+
 function decodeList(value: unknown): readonly unknown[] {
   if (!Array.isArray(value)) throw new Error('Expected a list');
   return value;
@@ -60,6 +77,8 @@ function decodeParsed(message: unknown): ServerMessage | null {
     case 'snapshot':
     case 'quotes':
       return { type: message.type, quotes: decodeList(message.data).map(decodeQuote) };
+    case 'bars':
+      return { type: 'bars', candles: decodeList(message.data).map(decodeCandle) };
     case 'status': {
       const { upstream } = message;
       if (upstream !== 'live' && upstream !== 'reconnecting' && upstream !== 'unavailable') {
@@ -70,9 +89,15 @@ function decodeParsed(message: unknown): ServerMessage | null {
     case 'unavailable':
       return { type: 'unavailable', symbols: decodeSymbols(message.symbols) };
     case 'error': {
-      const { code, message: text, symbols = [] } = message;
-      if (typeof code !== 'string' || typeof text !== 'string') throw new Error('Expected an error');
-      return { type: 'error', code, message: text, symbols: decodeSymbols(symbols) };
+      const { code, message: text, symbols = [], channel } = message;
+      if (
+        typeof code !== 'string' ||
+        typeof text !== 'string' ||
+        (channel !== undefined && channel !== 'quotes' && channel !== 'bars')
+      ) {
+        throw new Error('Expected an error');
+      }
+      return { type: 'error', code, message: text, symbols: decodeSymbols(symbols), channel };
     }
     default:
       return null;

@@ -34,6 +34,8 @@ type Client interface {
 	// inclusive. ErrPageLimit comes with the bars read when there are too many pages.
 	StockBars(ctx context.Context, a Asset, timeframe string, start, end time.Time) ([]Bar, error)
 	CryptoBars(ctx context.Context, a Asset, timeframe string, start, end time.Time) ([]Bar, error)
+	// BarsBefore reads up to limit bars in descending order, strictly before the cursor.
+	BarsBefore(ctx context.Context, a Asset, timeframe string, before time.Time, limit int) ([]Bar, error)
 	// Calendar returns NYSE trading days from start to end, dates inclusive.
 	Calendar(ctx context.Context, start, end time.Time) ([]CalendarDay, error)
 	// Snapshots returns US stocks' latest trade, quote and daily bars (IEX) in one call;

@@ -338,3 +338,18 @@ func TestBars_OneMinuteTimeframe(t *testing.T) {
 	client.EXPECT().StockBars(gomock.Any(), stockAsset, "1Min", win.From, win.To).Return(nil, nil)
 	fetch(t, repo, "AAPL", k, bars.Res1Min, win)
 }
+
+func TestBeforeCachesAndReturnsOldestFirst(t *testing.T) {
+	repo, client, _ := newRepo(t)
+	client.EXPECT().Asset(gomock.Any(), "SPCX").Return(stockAsset, nil)
+	before := win.To
+	client.EXPECT().BarsBefore(gomock.Any(), stockAsset, "30Min", before, 201).Return([]alpaca.Bar{
+		upstreamBar(before.Add(-30*time.Minute), 2), upstreamBar(before.Add(-14*24*time.Hour), 1),
+	}, nil)
+	for range 2 {
+		got, err := repo.Before(context.Background(), "SPCX", bars.Stock, bars.Res30Min, before)
+		if err != nil || len(got) != 2 || got[0].Close != 1 || got[1].Close != 2 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	}
+}

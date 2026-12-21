@@ -162,3 +162,39 @@ func TestBars_TooManyRequests(t *testing.T) {
 		t.Fatalf("err = %#v, want 429 with RetryAfter 12s", err)
 	}
 }
+
+func TestBarsBeforeExclusiveAndLimited(t *testing.T) {
+	calls := 0
+	c := newHostsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		wantQuery(t, r.URL.Query(), map[string]string{"sort": "desc", "limit": "2", "end": "2026-12-18T08:59:59Z", "symbols": "AAPL", "feed": "iex", "adjustment": "split"})
+		if r.URL.Query().Get("start") == "" {
+			t.Error("missing lower bound")
+		}
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"bars":{"AAPL":[{"t":"2026-12-17T10:00:00Z"}]},"next_page_token":"more"}`))
+		} else {
+			if r.URL.Query().Get("page_token") != "more" {
+				t.Error("missing page token")
+			}
+			_, _ = w.Write([]byte(`{"bars":{"AAPL":[{"t":"2026-12-15T10:00:00Z"}]},"next_page_token":"unused"}`))
+		}
+	}, nil)
+	got, err := c.BarsBefore(context.Background(), aapl, "30Min", start, 2)
+	if err != nil || len(got) != 2 || calls != 2 {
+		t.Fatalf("%+v %v calls=%d", got, err, calls)
+	}
+}
+
+func TestCryptoBarsBefore(t *testing.T) {
+	c := newHostsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta3/crypto/us/bars" {
+			t.Error(r.URL.Path)
+		}
+		wantQuery(t, r.URL.Query(), map[string]string{"symbols": "BTC/USD", "sort": "desc", "limit": "201"}, "feed", "adjustment")
+		_, _ = w.Write([]byte(`{"bars":{}}`))
+	}, nil)
+	if _, err := c.BarsBefore(context.Background(), btcusd, "30Min", start, 201); err != nil {
+		t.Fatal(err)
+	}
+}

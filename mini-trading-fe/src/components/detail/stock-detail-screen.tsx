@@ -4,15 +4,18 @@ import { StyleSheet, View } from 'react-native';
 import detailBack from '@/assets/images/detail-back.svg';
 import detailStarFilled from '@/assets/images/detail-star-filled.svg';
 import detailStarOutline from '@/assets/images/detail-star-outline.svg';
+import { StockChart } from '@/components/chart/stock-chart';
 import { AppText } from '@/components/ui/app-text';
 import { IconButton } from '@/components/ui/icon-button';
-import { PeriodTabs } from '@/components/ui/period-tabs';
+import { PeriodTabs, type PeriodTab } from '@/components/ui/period-tabs';
 import { Screen } from '@/components/ui/screen';
 import { StatGrid, type Stat } from '@/components/ui/stat-grid';
 import { formatChange } from '@/domain/format/format-change';
 import { formatPrice } from '@/domain/format/format-price';
 import { formatVolume } from '@/domain/format/format-volume';
+import type { HistoryPeriod } from '@/domain/history/history';
 import type { InstrumentSymbol } from '@/domain/symbols/normalize-symbol';
+import { useStockChart } from '@/hooks/chart/use-stock-chart';
 import { useInstrument } from '@/hooks/instruments/use-instrument';
 import { useLiveQuote } from '@/hooks/streaming/use-live-quote';
 import { usePriceChange } from '@/hooks/streaming/use-price-change';
@@ -21,18 +24,20 @@ import { useAddToWatchlist } from '@/hooks/watchlist/use-add-to-watchlist';
 import { useIsWatchlisted } from '@/hooks/watchlist/use-is-watchlisted';
 import { useRemoveFromWatchlist } from '@/hooks/watchlist/use-remove-from-watchlist';
 import { QuoteScopeBoundary } from '@/providers/quote-scope-boundary';
+import type { StreamChannel } from '@/streaming/protocol/messages';
 import { color, radius, space } from '@/theme/tokens';
 
-const PERIODS = [
-  { id: '5m', label: '5m' },
-  { id: '15m', label: '15m' },
-  { id: '1H', label: '1H' },
-  { id: '4H', label: '4H' },
+const PERIODS: readonly PeriodTab<HistoryPeriod>[] = [
   { id: '1D', label: '1D' },
   { id: '1W', label: '1W' },
-] as const;
+  { id: '1M', label: '1M' },
+  { id: '3M', label: '3M' },
+  { id: '1Y', label: '1Y' },
+  { id: '5Y', label: '5Y' },
+];
 
-type Period = (typeof PERIODS)[number]['id'];
+// Outside the component, so that it stays the same array. Lists ask for prices only.
+const DETAIL_CHANNELS: readonly StreamChannel[] = ['prices', 'quotes', 'bars'];
 
 /** Shown where the backend has no value yet. */
 const NO_VALUE = '–';
@@ -40,6 +45,8 @@ const NO_VALUE = '–';
 interface StockDetailScreenProps {
   readonly symbol: InstrumentSymbol;
   readonly onBack: () => void;
+  /** False while another page covers this one. Live data is released then. */
+  readonly isFocused: boolean;
 }
 
 export function StockDetailScreen(props: StockDetailScreenProps) {
@@ -50,14 +57,12 @@ export function StockDetailScreen(props: StockDetailScreenProps) {
   );
 }
 
-function StockDetail({ symbol, onBack }: StockDetailScreenProps) {
-  const [period, setPeriod] = useState<Period>('15m');
+function StockDetail({ symbol, onBack, isFocused }: StockDetailScreenProps) {
   const { quote } = useLiveQuote(symbol);
   const change = usePriceChange(symbol);
   const instrument = useInstrument(symbol);
 
-  // Live while the page is open. One symbol, released when the page unmounts.
-  useQuoteSubscriptions([symbol], true);
+  useQuoteSubscriptions([symbol], isFocused, DETAIL_CHANNELS);
 
   const volume = instrument.data?.mostActive?.volume;
   // Open, Day high, Day low and Market cap are not in any backend contract yet.
@@ -103,15 +108,23 @@ function StockDetail({ symbol, onBack }: StockDetailScreenProps) {
           )}
         </View>
 
-        <View style={styles.chartBlock}>
-          <PeriodTabs tabs={PERIODS} selected={period} onSelect={setPeriod} />
-          {/* Left empty on purpose. The frame keeps the design's size. */}
-          <View testID="chart-area" style={styles.chart} />
-        </View>
+        <ChartBlock symbol={symbol} isFocused={isFocused} />
 
         <StatGrid stats={stats} />
       </View>
     </Screen>
+  );
+}
+
+/** Apart from the header, so that a new price doesn't render the chart. */
+function ChartBlock({ symbol, isFocused }: Pick<StockDetailScreenProps, 'symbol' | 'isFocused'>) {
+  const [period, setPeriod] = useState<HistoryPeriod>('1D');
+  const chart = useStockChart(symbol, period, isFocused);
+  return (
+    <View style={styles.chartBlock}>
+      <PeriodTabs tabs={PERIODS} selected={period} onSelect={setPeriod} />
+      <StockChart symbol={symbol} period={period} chart={chart} />
+    </View>
   );
 }
 
@@ -154,11 +167,4 @@ const styles = StyleSheet.create({
   positiveFill: { backgroundColor: color.positiveFill },
   negativeFill: { backgroundColor: color.negativeFill },
   chartBlock: { gap: space.md },
-  chart: {
-    height: space.chartHeight,
-    borderRadius: radius.card,
-    borderWidth: 1,
-    borderColor: color.border,
-    backgroundColor: color.chartSurface,
-  },
 });

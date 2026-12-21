@@ -35,6 +35,14 @@ describe('getBars', () => {
     },
   );
 
+  it('uses only resolution and before for an older page', async () => {
+    const { api, calls } = setUp(200, periodBarsResponse);
+    await api.getBars(symbol('SPCX'), { resolution: '30Min', before: unixSeconds(1797584400) });
+    expect(calls[0]?.url).toBe(
+      'https://api.test/v1/instruments/SPCX/bars?resolution=30Min&before=1797584400',
+    );
+  });
+
   it('asks for a window by its resolution and limits, and keeps an empty page', async () => {
     const { api, calls } = setUp(200, emptyWindowBarsResponse);
     const window = {

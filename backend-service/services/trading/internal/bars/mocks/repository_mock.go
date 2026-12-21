@@ -12,6 +12,7 @@ package mocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	bars "github.com/CypherZox/sarwa_mini_trading/backend-service/services/trading/internal/bars"
 	gomock "go.uber.org/mock/gomock"
@@ -54,6 +55,21 @@ func (m *MockRepository) Bars(ctx context.Context, symbol string, kind bars.Kind
 func (mr *MockRepositoryMockRecorder) Bars(ctx, symbol, kind, res, w any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Bars", reflect.TypeOf((*MockRepository)(nil).Bars), ctx, symbol, kind, res, w)
+}
+
+// Before mocks base method.
+func (m *MockRepository) Before(ctx context.Context, symbol string, kind bars.Kind, res bars.Resolution, before time.Time) ([]bars.Bar, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Before", ctx, symbol, kind, res, before)
+	ret0, _ := ret[0].([]bars.Bar)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Before indicates an expected call of Before.
+func (mr *MockRepositoryMockRecorder) Before(ctx, symbol, kind, res, before any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Before", reflect.TypeOf((*MockRepository)(nil).Before), ctx, symbol, kind, res, before)
 }
 
 // Kind mocks base method.

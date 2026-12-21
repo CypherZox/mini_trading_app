@@ -82,12 +82,13 @@ const (
 	Crypto
 )
 
-// Query is a validated request: a period, or an explicit window (Period == "").
+// Query is a validated request: a period, an explicit window, or an exclusive cursor.
 type Query struct {
 	Symbol     string
 	Period     Period
 	Resolution Resolution
 	From, To   time.Time // explicit windows only
+	Before     time.Time // cursor requests only
 }
 
 // Window is [From, To).
@@ -130,7 +131,7 @@ type Result struct {
 }
 
 var (
-	ErrInvalidQuery      = errors.New("send a period or a window, not both")
+	ErrInvalidQuery      = errors.New("choose one period, window or cursor")
 	ErrInvalidPeriod     = errors.New("invalid period")
 	ErrInvalidResolution = errors.New("invalid resolution")
 	ErrInvalidWindow     = errors.New("invalid window")

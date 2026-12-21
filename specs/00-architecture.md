@@ -124,7 +124,7 @@ Clients branch on `code`, never on `message`. Auth codes (Built): `unauthorized`
 
 **Symbols (Decided).** Crypto pairs use Alpaca's no-separator form (`BTCUSD`), so no slash ever appears in a URL path. The server asks Alpaca's assets endpoint whether a symbol is a stock or crypto; the asset's own pair name (`BTC/USD`) is used only inside `sdk/alpaca` for crypto bars. Stock tickers such as `BRK.B` are unchanged.
 
-**Chart periods (Decided).** Send a `period`, or a `resolution` with `from` and `to` (Unix seconds) to scroll back. See [`005-price-history/research.md`](005-price-history/research.md) R3–R8.
+**Chart periods (Decided).** Start with a `period`. Scroll back with its `resolution` and `before` equal to the oldest returned `from` in Unix seconds. Each cursor page holds up to 200 candles across gaps. For period and cursor pages `hasMore` means earlier data exists. Fixed `resolution/from/to` windows still supply candle constituents and keep their nonempty flag. See [`005-price-history/research.md`](005-price-history/research.md) R3–R8.
 
 | Period | Alpaca timeframe |
 |---|---|

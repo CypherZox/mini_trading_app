@@ -6,6 +6,12 @@ export type HistoryPeriod = '1D' | '1W' | '1M' | '3M' | '1Y' | '5Y';
 /** The backend accepts `1Min` only in an explicit window and never chooses it for a period. */
 export type HistoryResolution = '1Min' | '5Min' | '30Min' | '1Hour' | '1Day' | '1Week';
 
+export interface HistoryCursor {
+  readonly resolution: Exclude<HistoryResolution, '1Min'>;
+  /** Exclusive start time of the oldest loaded page. */
+  readonly before: UnixSeconds;
+}
+
 export interface HistoryWindow {
   readonly resolution: HistoryResolution;
   /** Inclusive. */
