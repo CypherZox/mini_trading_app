@@ -25,8 +25,8 @@ async function setUp(first: BarsPage = newest) {
     history: { getBars: (...request) => getBars(request[0], request[1], request[2]) },
   });
   const hook = await renderHook(
-    ({ raw, period }: { raw: string; period: HistoryPeriod }) =>
-      usePriceHistory(symbol(raw), period),
+    ({ raw, period, active }: { raw: string; period: HistoryPeriod; active?: boolean }) =>
+      usePriceHistory(symbol(raw), period, active),
     { wrapper, initialProps: { raw: 'AAPL', period: '1D' } },
   );
   const times = () => hook.result.current.bars?.map((bar) => bar.time);
@@ -129,30 +129,68 @@ describe('the first page', () => {
 });
 
 describe('older pages', () => {
-  it('continue from the returned window with its resolution, until nothing is older', async () => {
-    const { result, getBars, loadOlder, requests, times } = await setUpLoaded();
-    // The backend moves this window: 300 to 900 instead of 400 to 1000.
-    getBars.mockResolvedValueOnce(createBarsPage(300, 900, [createBar(300), createBar(600)]));
+  it('walks SPCX 1W across sparse intervals using only exclusive returned cursors', async () => {
+    const first = { ...newest, resolution: '30Min' as const, symbol: symbol('SPCX'), period: '1W' as const };
+    const { rerender, getBars, requests, loadOlder, times, result } = await setUpLoaded();
+    getBars.mockResolvedValueOnce(first);
+    await rerender({ raw: 'SPCX', period: '1W' });
+    await waitFor(() => expect(result.current.resolution).toBe('30Min'));
+    for (const [from, to] of [[700, 1000], [200, 700], [10, 200]] as const) {
+      getBars.mockResolvedValueOnce({
+        ...createBarsPage(from, to, [createBar(from)]),
+        resolution: '30Min', symbol: first.symbol, hasMore: from !== 10,
+      });
+      await loadOlder();
+      await waitFor(() => expect(times()?.[0]).toBe(from));
+    }
+    expect(result.current.hasOlder).toBe(false);
     await loadOlder();
-    await waitFor(() => expect(times()).toEqual([300, 600, 1000, 1300]));
+    expect(requests().slice(2)).toEqual([1000, 700, 200].map((before) => ({
+      resolution: '30Min', before,
+    })));
+    expect(times()).toEqual([10, 200, 700, 1000, 1300]);
+  });
 
-    getBars.mockResolvedValueOnce({ ...createBarsPage(-300, 300, []), hasMore: true });
-    await loadOlder();
-    await waitFor(() => expect(result.current.hasOlder).toBe(true));
-    expect(times()).toEqual([300, 600, 1000, 1300]);
+  it('defers one scroll during a refetch and uses the refreshed cursor', async () => {
+    const { result, getBars, requests, times } = await setUpLoaded();
+    const refresh = createDeferred<BarsPage>();
+    getBars.mockReturnValueOnce(refresh.promise).mockResolvedValueOnce(older);
+    await act(async () => { void result.current.refetch(); });
+    await act(async () => {
+      result.current.loadOlder();
+      result.current.loadOlder();
+    });
+    expect(getBars).toHaveBeenCalledTimes(2);
+    await act(async () => refresh.resolve(createBarsPage(900, 1600, newest.points)));
+    await waitFor(() => expect(times()).toEqual([400, 700, 1000, 1300]));
+    expect(requests().slice(2)).toEqual([{ resolution: '5Min', before: 900 }]);
+  });
 
-    getBars.mockResolvedValueOnce(createBarsPage(-900, -300, []));
-    await loadOlder();
-    await waitFor(() => expect(result.current.hasOlder).toBe(false));
+  it('drops a deferred scroll when the chart loses focus', async () => {
+    const { result, rerender, getBars } = await setUpLoaded();
+    const refresh = createDeferred<BarsPage>();
+    getBars.mockReturnValueOnce(refresh.promise);
+    await act(async () => { void result.current.refetch(); });
+    await act(async () => result.current.loadOlder());
+    expect(result.current.isLoadingOlder).toBe(true);
+    await rerender({ raw: 'AAPL', period: '1D', active: false });
+    await act(async () => refresh.resolve(newest));
+    await rerender({ raw: 'AAPL', period: '1D', active: true });
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(result.current.isLoadingOlder).toBe(false);
+    expect(getBars).toHaveBeenCalledTimes(2);
+  });
 
-    expect(requests().slice(1)).toEqual([
-      { resolution: '5Min', from: 400, to: 1000 },
-      { resolution: '5Min', from: -300, to: 300 },
-      { resolution: '5Min', from: -900, to: -300 },
-    ]);
-    expect(times()).toEqual([300, 600, 1000, 1300]);
-    await loadOlder();
-    expect(getBars).toHaveBeenCalledTimes(4);
+  it('drops a deferred scroll on a selection change', async () => {
+    const { result, rerender, getBars, requests } = await setUpLoaded();
+    const refresh = createDeferred<BarsPage>();
+    getBars.mockReturnValueOnce(refresh.promise).mockResolvedValueOnce(newest);
+    await act(async () => { void result.current.refetch(); });
+    await act(async () => result.current.loadOlder());
+    await rerender({ raw: 'SPCX', period: '1W' });
+    await act(async () => refresh.resolve(newest));
+    await waitFor(() => expect(result.current.bars).toBeDefined());
+    expect(requests()).toEqual([{period: '1D'}, {period: '1D'}, {period: '1W'}]);
   });
 
   it('prefer the newer page where they overlap', async () => {

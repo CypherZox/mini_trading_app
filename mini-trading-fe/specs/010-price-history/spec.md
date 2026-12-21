@@ -34,7 +34,7 @@ A chart loads older bars as the user scrolls back.
 
 **Acceptance Scenarios**:
 
-1. **Given** a page from 1000 to 1600, **Then** the next request is from 400 to 1000 with the same resolution.
+1. **Given** a page from 1000 to 1600, **Then** the next request sends `before=1000` with the returned resolution.
 2. **Given** the backend moved the window, **Then** the next request is calculated from the returned window.
 3. **Given** overlapping pages, **Then** each time appears once, in order, with the newer page's version.
 4. **Given** several calls at once, **Then** one request is made.
@@ -53,10 +53,10 @@ A chart loads older bars as the user scrolls back.
 
 ### Functional Requirements
 
-- **FR-001**: A request MUST be either a period or an explicit window. The types MUST rule out a mixture.
+- **FR-001**: A request MUST be a period, an exclusive cursor with resolution, or an explicit window. The types MUST rule out a mixture.
 - **FR-002**: Every returned field MUST be kept and validated.
-- **FR-003**: Paging MUST use the returned window, never the requested one.
-- **FR-004**: At most one older request MUST run at a time.
+- **FR-003**: Paging MUST use the oldest returned `from` as the exclusive `before` cursor. Only explicit windows use `from` and `to`.
+- **FR-004**: At most one older request MUST run at a time. A background refresh queues one pending scroll for the active selection.
 - **FR-005**: Pages MUST stay in the Query cache as received, and bars MUST be derived from them.
 - **FR-006**: History MUST NOT depend on live prices or build bars.
 

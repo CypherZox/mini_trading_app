@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sarwa mini trading — price history
-  version: 0.2.0
+  version: 0.3.0
   description: >
     Bars for one instrument, for the chart on the detail screen (feature 005).
     Every response, errors included, carries `Cache-Control: no-store` and `X-Request-ID`.
@@ -10,7 +10,10 @@ paths:
     get:
       summary: Price history for one instrument
       description: >
-        Send exactly one of: `period`, or `resolution` + `from` + `to`.
+        Send one of `period`, `resolution` + `from` + `to`, or `resolution` + `before`.
+        The cursor returns up to 200 available candles strictly before that time, oldest first.
+        Use the returned from as the next exclusive cursor. An empty cursor page has from=0.
+        Only explicit windows are subject to the 2,000-interval limit.
         The server decides whether the symbol is a US stock or a crypto pair.
         Stock windows follow trading sessions (pre-market to after-hours); crypto windows are trailing.
         The reported window is the one actually used, after moving and rounding to the resolution,
@@ -35,9 +38,13 @@ paths:
             $ref: '#/components/schemas/Period'
         - name: resolution
           in: query
-          description: Required with from and to. 1Min is accepted here only (feature 006).
+          description: Required with before or with from and to. 1Min is accepted here only (feature 006).
           schema:
             $ref: '#/components/schemas/Resolution'
+        - name: before
+          in: query
+          description: Exclusive Unix seconds for older chart bars. Use the previous response start and resolution except 1Min.
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: from
           in: query
           description: Window start, Unix seconds, inclusive. Required with resolution and to.
@@ -82,10 +89,10 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
                 invalid_symbol: { value: { error: { code: invalid_symbol, message: 'Use 1 to 15 letters, digits, "." or "-".', requestId: 5GQ3 } } }
-                invalid_query: { value: { error: { code: invalid_query, message: 'Send either a period, or a resolution with from and to.', requestId: 5GQ3 } } }
+                invalid_query: { value: { error: { code: invalid_query, message: 'Send a period, a resolution with from and to, or a resolution with before.', requestId: 5GQ3 } } }
                 invalid_period: { value: { error: { code: invalid_period, message: 'Use one of 1D, 1W, 1M, 3M, 1Y, 5Y.', requestId: 5GQ3 } } }
                 invalid_resolution: { value: { error: { code: invalid_resolution, message: 'Use one of 1Min, 5Min, 30Min, 1Hour, 1Day, 1Week.', requestId: 5GQ3 } } }
-                invalid_window: { value: { error: { code: invalid_window, message: 'from and to must be Unix seconds, with from before to and to not in the future.', requestId: 5GQ3 } } }
+                invalid_window: { value: { error: { code: invalid_window, message: 'Use Unix seconds with from earlier than to, or a positive before cursor. Do not request a future end.', requestId: 5GQ3 } } }
                 window_too_large: { value: { error: { code: window_too_large, message: 'That window holds more than 2000 bars. Ask for a shorter window or a larger resolution.', requestId: 5GQ3 } } }
         '401':
           description: Missing or invalid access token.
@@ -132,14 +139,14 @@ components:
       properties:
         symbol: { type: string, description: Upper-cased, as requested. }
         period:
-          description: The requested period, or null for an explicit window.
+          description: The requested period, or null for an explicit window or cursor.
           oneOf:
             - $ref: '#/components/schemas/Period'
             - type: 'null'
         resolution: { $ref: '#/components/schemas/Resolution' }
         from: { type: integer, format: int64, description: Window start used, Unix seconds, inclusive. }
         to: { type: integer, format: int64, description: Window end used, Unix seconds, exclusive. }
-        hasMore: { type: boolean, description: True when this window returned bars, so an older window may hold more. }
+        hasMore: { type: boolean, description: Period and cursor pages report whether earlier candles exist. Explicit windows only report whether points are present. }
         points:
           type: array
           items: { $ref: '#/components/schemas/Point' }

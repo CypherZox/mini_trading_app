@@ -4,7 +4,7 @@
 
 ## Summary
 
-An API adapter with two request modes, one infinite query, and one hook.
+An API adapter with three request modes, one infinite query, and one hook.
 
 ## Technical Context
 

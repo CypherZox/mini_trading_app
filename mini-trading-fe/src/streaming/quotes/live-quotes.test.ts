@@ -1,5 +1,6 @@
 import { unixMilliseconds } from '@/domain/time';
 import { createLiveQuote, symbol } from '@test/fixtures/domain';
+import { createLiveCandle } from '@test/fixtures/stream-bars';
 import { createLiveQuotesHarness } from '@test/helpers/live-quotes';
 import { settlePromises } from '@test/helpers/settle';
 
@@ -205,5 +206,40 @@ describe('createLiveQuotes', () => {
       await settlePromises();
       expect(store.read(AAPL).status).toBe('success');
     });
+  });
+});
+
+describe('a refused channel', () => {
+  it.each(['quotes', 'bars'])('leaves the price usable when %s has no room', async (channel) => {
+    const { store, deliver } = await setUp();
+    await deliver(quotes(createLiveQuote()));
+    await deliver({ ...refusal('symbol_limit', 'AAPL', 'MSFT'), channel });
+    expect(store.read(AAPL)).toMatchObject({ status: 'success', error: null });
+    expect(store.read(MSFT).status).toBe('loading');
+
+    await deliver(quotes(createLiveQuote({ price: 400, asOf: unixMilliseconds(1797584409000) })));
+    expect(store.read(AAPL)).toMatchObject({ quote: { price: 400 } });
+  });
+
+  it('is not asked for again when room is freed, only when the page asks again', async () => {
+    const { liveQuotes, handle, deliver, subscriptions } = await setUp();
+    const detail = liveQuotes.acquire([AAPL], ['prices', 'quotes', 'bars']);
+    await settlePromises();
+    await deliver({ ...refusal('symbol_limit', 'AAPL'), channel: 'bars' });
+    handle.release();
+    await settlePromises();
+    expect(subscriptions().slice(2)).toEqual([{ type: 'unsubscribe', symbols: ['MSFT'] }]);
+
+    detail.update([]);
+    await settlePromises();
+    detail.update([AAPL]);
+    await settlePromises();
+    expect(subscriptions().at(-1)).toMatchObject({ type: 'subscribe', channels: { length: 3 } });
+  });
+
+  it('does not disturb prices with candles', async () => {
+    const { store, deliver } = await setUp();
+    await deliver({ type: 'bars', data: [createLiveCandle()] });
+    expect(store.read(AAPL).status).toBe('loading');
   });
 });

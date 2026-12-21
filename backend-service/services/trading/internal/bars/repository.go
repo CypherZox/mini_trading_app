@@ -5,6 +5,7 @@ package bars
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -27,6 +28,8 @@ type Repository interface {
 	// Kind says what symbol is. An unknown symbol is Unknown with a nil error; an error means
 	// Alpaca failed and nothing was kept (ErrUnavailable or *BusyError).
 	Kind(ctx context.Context, symbol string) (Kind, error)
+	// Before returns the most recent page plus one lookahead, in chronological order.
+	Before(ctx context.Context, symbol string, kind Kind, res Resolution, before time.Time) ([]Bar, error)
 	// Bars returns the bars starting in [w.From, w.To), oldest first. Unknown returns none
 	// without asking Alpaca.
 	Bars(ctx context.Context, symbol string, kind Kind, res Resolution, w Window) ([]Bar, error)
@@ -116,6 +119,20 @@ func (r *repository) Bars(ctx context.Context, symbol string, kind Kind, res Res
 	}
 	key := symbol + "|" + string(res) + "|" + strconv.FormatInt(w.From.Unix(), 10) + "|" + strconv.FormatInt(w.To.Unix(), 10)
 
+	return r.cachedBars(ctx, key, symbol, res, func(ctx context.Context) ([]Bar, error) {
+		return r.fetch(ctx, symbol, kind, res, w, false)
+	})
+}
+
+// Before shares the period's lookahead with the first scroll request.
+func (r *repository) Before(ctx context.Context, symbol string, kind Kind, res Resolution, before time.Time) ([]Bar, error) {
+	key := symbol + "|" + string(res) + "|before|" + strconv.FormatInt(before.Unix(), 10)
+	return r.cachedBars(ctx, key, symbol, res, func(ctx context.Context) ([]Bar, error) {
+		return r.fetch(ctx, symbol, kind, res, Window{From: time.Unix(0, 0).UTC(), To: before}, true)
+	})
+}
+
+func (r *repository) cachedBars(ctx context.Context, key, symbol string, res Resolution, load func(context.Context) ([]Bar, error)) ([]Bar, error) {
 	r.mu.Lock()
 	kept, fetched, ok := r.bars.get(key)
 	if ok && time.Since(fetched) < barsTTL {
@@ -131,7 +148,7 @@ func (r *repository) Bars(ctx context.Context, symbol string, kind Kind, res Res
 
 	if !waiting {
 		// The request is shared, so it must not stop because the first caller went away.
-		call.bars, call.err = r.fetch(context.WithoutCancel(ctx), symbol, kind, res, w)
+		call.bars, call.err = load(context.WithoutCancel(ctx))
 		r.mu.Lock()
 		if call.err == nil {
 			r.bars.put(key, call.bars, time.Now())
@@ -158,17 +175,21 @@ func (r *repository) Bars(ctx context.Context, symbol string, kind Kind, res Res
 }
 
 // fetch asks Alpaca for one window and keeps only the bars that start inside it.
-func (r *repository) fetch(ctx context.Context, symbol string, kind Kind, res Resolution, w Window) ([]Bar, error) {
+func (r *repository) fetch(ctx context.Context, symbol string, kind Kind, res Resolution, w Window, backward bool) ([]Bar, error) {
 	a, err := r.asset(ctx, symbol)
 	if err != nil {
 		return nil, err
 	}
-	fetchBars := r.client.StockBars
-	if kind == Crypto {
-		fetchBars = r.client.CryptoBars
+	var raw []alpaca.Bar
+	switch {
+	case backward:
+		raw, err = r.client.BarsBefore(ctx, a.asset, string(res), w.To, historyPageSize+1)
+	case kind == Crypto:
+		raw, err = r.client.CryptoBars(ctx, a.asset, string(res), w.From, w.To)
+	default:
+		raw, err = r.client.StockBars(ctx, a.asset, string(res), w.From, w.To)
 	}
-	raw, err := fetchBars(ctx, a.asset, string(res), w.From, w.To)
-	if errors.Is(err, alpaca.ErrPageLimit) {
+	if !backward && errors.Is(err, alpaca.ErrPageLimit) {
 		r.log.Warn("alpaca bars page limit reached; serving the bars read",
 			zap.String("symbol", symbol), zap.String("resolution", string(res)), zap.Int("count", len(raw)))
 		err = nil
@@ -183,6 +204,9 @@ func (r *repository) fetch(ctx context.Context, symbol string, kind Kind, res Re
 			continue
 		}
 		out = append(out, Bar{Time: b.T, Open: b.O, High: b.H, Low: b.L, Close: b.C, Volume: b.V, TradeCount: b.N, VWAP: b.VW})
+	}
+	if backward {
+		slices.Reverse(out)
 	}
 	r.log.Debug("upstream bars fetched", zap.String("symbol", symbol), zap.String("resolution", string(res)), zap.Int("count", len(out)))
 	return out, nil

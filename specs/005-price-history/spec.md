@@ -38,11 +38,11 @@ On an instrument's detail screen, the user taps a period button (1D, 1W, 1M, 3M,
 
 ### User Story 2 - Scroll back for older data (Priority: P2)
 
-While viewing a chart, the user scrolls to the left edge. The app asks for the window just before the one it has, at the same bar size, and adds the older bars to the chart. Each response tells the app the exact window it used and whether anything older exists, so the app knows where to ask next and when to stop.
+While viewing a chart, the user scrolls to the left edge. The app sends the returned resolution and oldest returned from as an exclusive before cursor. The server returns up to 200 actual candles across gaps in chronological order. A final empty cursor page reports from=0 and to=before. Each response tells the app the exact window it used and whether anything older exists, so the app knows where to ask next and when to stop.
 
 **Why this priority**: It extends the chart beyond one period. The chart is usable without it, but scrolling back is an expected interaction.
 
-**Independent Test**: Take a period response, then ask for an explicit window that ends at its start, with the same resolution and length. The new bars all fall before the first window, and repeating the step walks back in time until the response says no older data exists.
+**Independent Test**: Take a period response, then ask for the same resolution with before equal to its start. The new bars all fall before the first window, and repeating the step walks back in time until the response says no older data exists.
 
 **Acceptance Scenarios**:
 
@@ -94,8 +94,8 @@ When the market data provider is failing or limiting requests, a user who opens 
 
 - **FR-001**: The system MUST return the price history of one instrument, identified by its symbol in the request path, as a list of bars ordered oldest first.
 - **FR-002**: Each bar MUST carry its start time (Unix seconds), open, high, low and close prices, volume, trade count and volume-weighted average price.
-- **FR-003**: The system MUST accept exactly one of: a period (1D, 1W, 1M, 3M, 1Y, 5Y), or an explicit window made of a resolution, a `from` and a `to`. A request with both, or with neither, MUST be refused.
-- **FR-004**: The accepted resolutions MUST be exactly the bar sizes the periods use: 5 minutes, 30 minutes, 1 hour, 1 day and 1 week. Any other value MUST be refused as an invalid resolution.
+- **FR-003**: The system MUST accept exactly one mode. Send a period (1D, 1W, 1M, 3M, 1Y, 5Y), an explicit window (resolution, from, to), or a backward cursor (resolution, before). Reject mixed or missing modes.
+- **FR-004**: Cursor resolutions MUST match the chart choices of 5 minutes, 30 minutes, 1 hour, 1 day and 1 week. Fixed windows also accept 1 minute for feature 006.
 - **FR-005**: An explicit window MUST cover times from `from` (inclusive) to `to` (exclusive), both Unix seconds.
 - **FR-006**: The system MUST determine whether a symbol is a US stock or a cryptocurrency itself; the request never says which.
 - **FR-007**: Symbols MUST be checked for format only, with the watchlist rule (1 to 15 letters, digits, `.` or `-`), and treated case-insensitively. Crypto pairs are written without a separator (for example `BTCUSD`).
@@ -114,7 +114,7 @@ When the market data provider is failing or limiting requests, a user who opens 
 **What the response says**
 
 - **FR-020**: Every successful response MUST report the resolution and the window (start and end, Unix seconds) actually used, after any moving or cutting.
-- **FR-021**: Every successful response MUST say whether older data exists: true when at least one bar exists before the reported window start.
+- **FR-021**: Period and cursor pages MUST report whether a bar exists strictly before the returned start. Fixed windows retain their nonempty flag. Cursor pages use resolution (excluding 1Min) and positive Unix-second before alone, with the same clock skew as to. The 2,000 grid interval cap applies to windows only.
 - **FR-022**: Stock prices MUST be adjusted for stock splits.
 - **FR-023**: Intervals with no trades MUST have no bar. The system MUST NOT fill gaps or invent values.
 - **FR-024**: When there is no data (unknown symbol, or no trades in the window), the response MUST be a success with an empty list, still reporting the resolution and window.

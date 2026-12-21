@@ -47,6 +47,7 @@ func TestService_StockPeriod(t *testing.T) {
 			d.repo.EXPECT().Kind(gomock.Any(), "AAPL").Return(bars.Stock, nil),
 			d.cal.EXPECT().Sessions(gomock.Any(), bubbleNow.AddDate(0, -1, 0), bubbleNow).Return([]bars.Session{thursday, friday}, nil),
 			d.repo.EXPECT().Bars(gomock.Any(), "AAPL", bars.Stock, bars.Res5Min, want).Return(oneBar, nil),
+			d.repo.EXPECT().Before(gomock.Any(), "AAPL", bars.Stock, bars.Res5Min, want.From).Return([]bars.Bar{{Time: thursday.Start}}, nil),
 		)
 
 		got, err := d.svc.Bars(context.Background(), "aapl", url.Values{"period": {"1D"}})
@@ -67,6 +68,7 @@ func TestService_CryptoSkipsCalendar(t *testing.T) {
 		want := bars.Window{From: bubbleNow.Add(-24 * time.Hour), To: bubbleNow}
 		d.repo.EXPECT().Kind(gomock.Any(), "BTCUSD").Return(bars.Crypto, nil)
 		d.repo.EXPECT().Bars(gomock.Any(), "BTCUSD", bars.Crypto, bars.Res5Min, want).Return(oneBar, nil)
+		d.repo.EXPECT().Before(gomock.Any(), "BTCUSD", bars.Crypto, bars.Res5Min, want.From).Return([]bars.Bar{{Time: want.From.Add(-time.Hour)}}, nil)
 
 		got, err := d.svc.Bars(context.Background(), "BTCUSD", url.Values{"period": {"1D"}})
 
@@ -91,12 +93,13 @@ func TestService_UnknownIsEmpty(t *testing.T) {
 	})
 }
 
-// A window with no bars has hasMore false (plan: hasMore = len(points) > 0).
+// A period is terminal only when the earlier lookup also finds nothing.
 func TestService_NoBarsHasNoMore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newService(t)
 		d.repo.EXPECT().Kind(gomock.Any(), "BTCUSD").Return(bars.Crypto, nil)
 		d.repo.EXPECT().Bars(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+		d.repo.EXPECT().Before(gomock.Any(), "BTCUSD", bars.Crypto, bars.Res30Min, gomock.Any()).Return(nil, nil)
 
 		got, err := d.svc.Bars(context.Background(), "BTCUSD", url.Values{"period": {"1W"}})
 
@@ -185,4 +188,53 @@ func TestService_ExplicitWindowIsMoved(t *testing.T) {
 			t.Errorf("Result = %+v, err = %v", got, err)
 		}
 	})
+}
+
+func TestOlderPages(t *testing.T) {
+	before := utc(2024, 12, 16, 9, 0)
+	for _, count := range []int{0, 45, 200, 201} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			d := newService(t)
+			points := make([]bars.Bar, count)
+			for i := range points {
+				points[i].Time = before.Add(-21 * 24 * time.Hour).Add(time.Duration(i-count) * 30 * time.Minute)
+			}
+			d.repo.EXPECT().Kind(gomock.Any(), "SPCX").Return(bars.Stock, nil)
+			d.repo.EXPECT().Before(gomock.Any(), "SPCX", bars.Stock, bars.Res30Min, before).Return(points, nil)
+			got, err := d.svc.Bars(context.Background(), "spcx", url.Values{"resolution": {"30Min"}, "before": {strconv.FormatInt(before.Unix(), 10)}})
+			if err != nil || got.HasMore != (count > 200) || len(got.Bars) != min(count, 200) || !got.Window.To.Equal(before) || !got.Window.From.Before(before) {
+				t.Fatalf("page = %+v, err = %v", got, err)
+			}
+			if count > 0 && (got.Window.From != points[max(0, count-200)].Time || got.Bars[0].Time != got.Window.From || got.Bars[len(got.Bars)-1] != points[count-1]) {
+				t.Fatal("wrong cursor or dropped newest bar")
+			}
+		})
+	}
+}
+
+func TestPeriodWithGap(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		d := newService(t)
+		d.repo.EXPECT().Kind(gomock.Any(), "BTCUSD").Return(bars.Crypto, nil)
+		d.repo.EXPECT().Bars(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+		probe := d.repo.EXPECT().Before(gomock.Any(), "BTCUSD", bars.Crypto, bars.Res30Min, gomock.Any())
+		if fail {
+			probe.Return(nil, bars.ErrUnavailable)
+		} else {
+			probe.Return(oneBar, nil)
+		}
+		got, err := d.svc.Bars(context.Background(), "BTCUSD", url.Values{"period": {"1W"}})
+		if fail && !errors.Is(err, bars.ErrUnavailable) || !fail && (err != nil || !got.HasMore || len(got.Bars) != 0) {
+			t.Fatalf("gap: %+v %v", got, err)
+		}
+	}
+}
+
+func TestInvalidCursors(t *testing.T) {
+	for _, raw := range []string{"before=123", "before=123&resolution=1Min", "resolution=5Min&before=0", "resolution=5Min&before=9999999999", "period=1D&before=123", "resolution=5Min&before=123&from=0&to=123", "resolution=5Min&before=bad"} {
+		q, _ := url.ParseQuery(raw)
+		if _, err := bars.ParseQuery("SPCX", q, bubbleNow); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
 }

@@ -92,7 +92,12 @@ export function createLiveQuotes({
       case 'unavailable':
         markFailed(message.symbols, 'symbol_unavailable', 'No price is available for this symbol');
         return;
+      case 'bars':
+        // Candles are for the chart, which listens to the connection itself.
+        return;
       case 'error':
+        // Only the bid and ask, or the candles, had no room. The price goes on.
+        if (message.channel !== undefined) return;
         if (message.code === 'symbol_limit') subscriptions.onRefused(message.symbols);
         markFailed(message.symbols, message.code, message.message);
     }
@@ -113,9 +118,9 @@ export function createLiveQuotes({
         for (const symbol of symbols) asked.add(symbol);
       };
       return {
-        acquire(symbols) {
+        acquire(symbols, channels) {
           ask(symbols);
-          const handle = subscriptions.acquire(symbols);
+          const handle = subscriptions.acquire(symbols, channels);
           return {
             update(next) {
               ask(next);

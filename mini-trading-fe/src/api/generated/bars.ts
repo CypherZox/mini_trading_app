@@ -10,14 +10,16 @@ export interface paths {
         };
         /**
          * Price history for one instrument
-         * @description Send exactly one of: `period`, or `resolution` + `from` + `to`. The server decides whether the symbol is a US stock or a crypto pair. Stock windows follow trading sessions (pre-market to after-hours); crypto windows are trailing. The reported window is the one actually used, after moving and rounding to the resolution, so its `to` can be up to one bar after the present moment.
+         * @description Send one of `period`, `resolution` + `from` + `to`, or `resolution` + `before`. The cursor returns up to 200 available candles strictly before that time, oldest first. Use the returned from as the next exclusive cursor. An empty cursor page has from=0. Only explicit windows are subject to the 2,000-interval limit. The server decides whether the symbol is a US stock or a crypto pair. Stock windows follow trading sessions (pre-market to after-hours); crypto windows are trailing. The reported window is the one actually used, after moving and rounding to the resolution, so its `to` can be up to one bar after the present moment.
          */
         get: {
             parameters: {
                 query?: {
                     period?: components["schemas"]["Period"];
-                    /** @description Required with from and to. 1Min is accepted here only (feature 006). */
+                    /** @description Required with before or with from and to. 1Min is accepted here only (feature 006). */
                     resolution?: components["schemas"]["Resolution"];
+                    /** @description Exclusive Unix seconds for older chart bars. Use the previous response start and resolution except 1Min. */
+                    before?: number;
                     /** @description Window start, Unix seconds, inclusive. Required with resolution and to. */
                     from?: number;
                     /** @description Window end, Unix seconds, exclusive. At most 60 seconds in the future. */
@@ -105,7 +107,7 @@ export interface components {
         Bars: {
             /** @description Upper-cased */
             symbol: string;
-            /** @description The requested period, or null for an explicit window. */
+            /** @description The requested period, or null for an explicit window or cursor. */
             period: components["schemas"]["Period"] | null;
             resolution: components["schemas"]["Resolution"];
             /**
@@ -118,7 +120,7 @@ export interface components {
              * @description Window end used
              */
             to: number;
-            /** @description True when this window returned bars */
+            /** @description Period and cursor pages report whether earlier candles exist. Explicit windows only report whether points are present. */
             hasMore: boolean;
             points: components["schemas"]["Point"][];
         };

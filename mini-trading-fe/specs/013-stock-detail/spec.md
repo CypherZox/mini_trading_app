@@ -8,6 +8,8 @@
 
 Build the stock detail page from the design, with two deliberate cuts:
 
+> **Superseded by [014-stock-chart](../014-stock-chart/spec.md):** the chart is no longer empty, and the tabs are now `1D 1W 1M 3M 1Y 5Y` (default `1D`) and select real history. This concerns the first decision below, US3 and FR-004's "empty". Everything else still applies.
+
 - **The chart is left empty.** The frame keeps its place and size; nothing is drawn in it.
 - **No Sell / Buy buttons.**
 

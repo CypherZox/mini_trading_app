@@ -184,3 +184,104 @@ describe('refused symbols', () => {
     expect(takeSent()).toEqual(['-AAPL']);
   });
 });
+
+describe('channels', () => {
+  const DETAIL = ['prices', 'quotes', 'bars'] as const;
+
+  it('asks for every channel of one symbol in one message, and releases them', async () => {
+    const { manager, messages } = setUp();
+    const detail = manager.acquire([AAPL], DETAIL);
+    await settle();
+    detail.release();
+    await settle();
+    expect(messages).toEqual([
+      { type: 'subscribe', symbols: ['AAPL'], channels: ['prices', 'quotes', 'bars'] },
+      { type: 'unsubscribe', symbols: ['AAPL'], channels: ['prices', 'quotes', 'bars'] },
+    ]);
+  });
+
+  it('leaves the channel out for prices only, as list rows need', async () => {
+    const { manager, messages } = setUp();
+    manager.acquire([AAPL]);
+    await settle();
+    expect(messages).toEqual([{ type: 'subscribe', symbols: ['AAPL'] }]);
+  });
+
+  it('adds and removes only what a list row does not already hold', async () => {
+    const { manager, messages, takeDemand } = setUp();
+    manager.acquire([AAPL, MSFT]);
+    await settle();
+    messages.length = 0;
+    takeDemand();
+
+    const detail = manager.acquire([AAPL], DETAIL);
+    await settle();
+    detail.release();
+    await settle();
+    expect(messages).toEqual([
+      { type: 'subscribe', symbols: ['AAPL'], channels: ['quotes', 'bars'] },
+      { type: 'unsubscribe', symbols: ['AAPL'], channels: ['quotes', 'bars'] },
+    ]);
+    // The price of the symbol was wanted all along.
+    expect(takeDemand()).toEqual([]);
+  });
+
+  it('keeps the list prices when the list leaves and the detail page stays', async () => {
+    const { manager, messages } = setUp();
+    const list = manager.acquire([AAPL, MSFT]);
+    manager.acquire([AAPL], DETAIL);
+    await settle();
+    messages.length = 0;
+    list.release();
+    await settle();
+    expect(messages).toEqual([{ type: 'unsubscribe', symbols: ['MSFT'] }]);
+  });
+
+  it('moves to another symbol, releasing the old one first', async () => {
+    const { manager, messages } = setUp();
+    const detail = manager.acquire([AAPL], DETAIL);
+    await settle();
+    messages.length = 0;
+    detail.update([NVDA]);
+    await settle();
+    expect(messages.map(({ type, symbols }) => [type, symbols])).toEqual([
+      ['unsubscribe', ['AAPL']],
+      ['subscribe', ['NVDA']],
+    ]);
+  });
+
+  it('restores every channel after a reconnect', async () => {
+    const { manager, messages } = setUp();
+    manager.acquire([MSFT]);
+    manager.acquire([AAPL], DETAIL);
+    await settle();
+    messages.length = 0;
+    manager.onDisconnected();
+    manager.onReady();
+    expect(messages).toEqual([
+      { type: 'subscribe', symbols: ['MSFT'] },
+      { type: 'subscribe', symbols: ['AAPL'], channels: ['prices', 'quotes', 'bars'] },
+    ]);
+  });
+
+  it('asks again only when the page releases its channels and wants them again', async () => {
+    const { manager, messages } = setUp();
+    const list = manager.acquire([MSFT]);
+    const detail = manager.acquire([AAPL], DETAIL);
+    await settle();
+    messages.length = 0;
+    list.release();
+    await settle();
+    expect(messages).toEqual([{ type: 'unsubscribe', symbols: ['MSFT'] }]);
+
+    messages.length = 0;
+    detail.update([]);
+    await settle();
+    detail.update([AAPL]);
+    await settle();
+    expect(messages).toEqual([
+      { type: 'unsubscribe', symbols: ['AAPL'], channels: ['prices', 'quotes', 'bars'] },
+      { type: 'subscribe', symbols: ['AAPL'], channels: ['prices', 'quotes', 'bars'] },
+    ]);
+  });
+});

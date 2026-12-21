@@ -131,10 +131,10 @@ func TestHandler_BadRequests(t *testing.T) {
 		code, message string
 	}{
 		{symbol.ErrInvalid, "invalid_symbol", `Use 1 to 15 letters, digits, "." or "-".`},
-		{bars.ErrInvalidQuery, "invalid_query", "Send either a period, or a resolution with from and to."},
+		{bars.ErrInvalidQuery, "invalid_query", "Send a period, a resolution with from and to, or a resolution with before."},
 		{bars.ErrInvalidPeriod, "invalid_period", "Use one of 1D, 1W, 1M, 3M, 1Y, 5Y."},
 		{bars.ErrInvalidResolution, "invalid_resolution", "Use one of 1Min, 5Min, 30Min, 1Hour, 1Day, 1Week."},
-		{bars.ErrInvalidWindow, "invalid_window", "from and to must be Unix seconds, with from before to and to not in the future."},
+		{bars.ErrInvalidWindow, "invalid_window", "Use Unix seconds with from earlier than to, or a positive before cursor. Do not request a future end."},
 		{bars.ErrWindowTooLarge, "window_too_large", "That window holds more than 2000 bars. Ask for a shorter window or a larger resolution."},
 	}
 	for _, c := range cases {

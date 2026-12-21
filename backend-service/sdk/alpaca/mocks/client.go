@@ -57,6 +57,21 @@ func (mr *MockClientMockRecorder) Asset(ctx, symbol any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Asset", reflect.TypeOf((*MockClient)(nil).Asset), ctx, symbol)
 }
 
+// BarsBefore mocks base method.
+func (m *MockClient) BarsBefore(ctx context.Context, a alpaca.Asset, timeframe string, before time.Time, limit int) ([]alpaca.Bar, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BarsBefore", ctx, a, timeframe, before, limit)
+	ret0, _ := ret[0].([]alpaca.Bar)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BarsBefore indicates an expected call of BarsBefore.
+func (mr *MockClientMockRecorder) BarsBefore(ctx, a, timeframe, before, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BarsBefore", reflect.TypeOf((*MockClient)(nil).BarsBefore), ctx, a, timeframe, before, limit)
+}
+
 // Calendar mocks base method.
 func (m *MockClient) Calendar(ctx context.Context, start, end time.Time) ([]alpaca.CalendarDay, error) {
 	m.ctrl.T.Helper()

@@ -87,6 +87,10 @@ export const type = {
   detailCaption: { fontFamily: fontFamily.regular, fontSize: 14, color: color.muted },
   period: { fontFamily: fontFamily.bold, fontSize: 13, color: color.muted, textAlign: 'center' },
   periodSelected: { fontFamily: fontFamily.bold, fontSize: 13, color: color.text, textAlign: 'center' },
+  // Stock chart. See specs/014-stock-chart/data-model.md.
+  chartStatus: { fontFamily: fontFamily.medium, fontSize: 11, lineHeight: 16, color: color.muted },
+  chartAction: { fontFamily: fontFamily.bold, fontSize: 11, lineHeight: 16, color: color.tabSelected },
+  chartNotice: { fontFamily: fontFamily.regular, fontSize: 9, color: color.muted, textAlign: 'center' },
   statLabel: { fontFamily: fontFamily.regular, fontSize: 12, color: color.muted },
   statValue: { fontFamily: fontFamily.semiBold, fontSize: 14, color: color.text },
 } as const;

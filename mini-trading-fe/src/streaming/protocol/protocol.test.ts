@@ -1,6 +1,12 @@
 import { decodeServerMessage } from '@/streaming/protocol/decode-server-message';
 import { encodeClientMessage } from '@/streaming/protocol/messages';
+import { unixSeconds } from '@/domain/time';
 import { createLiveQuote, symbol } from '@test/fixtures/domain';
+import {
+  createLiveCandle,
+  LIVE_CANDLE_FIELDS,
+  MALFORMED_CANDLES,
+} from '@test/fixtures/stream-bars';
 import { captureAppError } from '@test/helpers/capture-error';
 
 const decode = (message: unknown) => decodeServerMessage(JSON.stringify(message));
@@ -16,6 +22,12 @@ describe('encodeClientMessage', () => {
     expect(JSON.parse(encodeClientMessage({ type: 'subscribe', symbols }))).toEqual({
       type: 'subscribe',
       symbols: ['AAPL', 'BRK.B'],
+    });
+    const channels = ['quotes', 'bars'] as const;
+    expect(JSON.parse(encodeClientMessage({ type: 'unsubscribe', symbols, channels }))).toEqual({
+      type: 'unsubscribe',
+      symbols: ['AAPL', 'BRK.B'],
+      channels: ['quotes', 'bars'],
     });
   });
 });
@@ -57,8 +69,23 @@ describe('decodeServerMessage', () => {
     ).toMatchObject({ symbols: ['NFLX'] });
   });
 
-  it.each(['bars', 'from_the_future'])('ignores the type %s', (type) => {
-    expect(decode({ type })).toBeNull();
+  it('ignores a type it does not know', () => {
+    expect(decode({ type: 'from_the_future' })).toBeNull();
+  });
+
+  it('reads minute and daily candles, and corrections', () => {
+    const candles = [
+      createLiveCandle(),
+      createLiveCandle({ kind: 'daily', time: unixSeconds(1797570000) }),
+      createLiveCandle({ revised: true, volume: 0, tradeCount: 0 }),
+    ];
+    expect(decode({ type: 'bars', data: candles })).toEqual({ type: 'bars', candles });
+  });
+
+  it.each(['quotes', 'bars'])('reads which channel was refused: %s', (channel) => {
+    expect(
+      decode({ type: 'error', code: 'symbol_limit', message: 'Full', symbols: ['TSLA'], channel }),
+    ).toMatchObject({ code: 'symbol_limit', symbols: ['TSLA'], channel });
   });
 
   it.each([
@@ -77,6 +104,16 @@ describe('decodeServerMessage', () => {
     ]),
     ['an invalid quote symbol', JSON.stringify({ type: 'quotes', data: [{ ...quote, symbol: '$' }] })],
     ['a time with a fraction', JSON.stringify({ type: 'quotes', data: [{ ...quote, asOf: 1.5 }] })],
+    ['bars without data', '{"type":"bars"}'],
+    ...LIVE_CANDLE_FIELDS.map((field): [string, string] => [
+      `a candle without ${field}`,
+      JSON.stringify({ type: 'bars', data: [{ ...createLiveCandle(), [field]: undefined }] }),
+    ]),
+    ...MALFORMED_CANDLES.map(([name, change]): [string, string] => [
+      `a candle with ${name}`,
+      JSON.stringify({ type: 'bars', data: [{ ...createLiveCandle(), ...change }] }),
+    ]),
+    ['an unknown channel', '{"type":"error","code":"a","message":"b","channel":"secret"}'],
     ['an unknown status', '{"type":"status","upstream":"secret"}'],
     ['unavailable without symbols', '{"type":"unavailable"}'],
     ['an error without a code', '{"type":"error","message":"secret"}'],

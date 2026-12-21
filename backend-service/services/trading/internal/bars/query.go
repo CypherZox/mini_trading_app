@@ -19,6 +19,21 @@ func ParseQuery(rawSymbol string, q url.Values, now time.Time) (Query, error) {
 	if err != nil {
 		return Query{}, err
 	}
+	if q.Has("before") {
+		if q.Has("period") || q.Has("from") || q.Has("to") || len(q["before"]) != 1 || len(q["resolution"]) != 1 {
+			return Query{}, ErrInvalidQuery
+		}
+		res := Resolution(q.Get("resolution"))
+		if res.Duration() == 0 || res == Res1Min {
+			return Query{}, ErrInvalidResolution
+		}
+		before, err := strconv.ParseInt(q.Get("before"), 10, 64)
+		if err != nil || before <= 0 || before > now.Add(clockSkew).Unix() {
+			return Query{}, ErrInvalidWindow
+		}
+		return Query{Symbol: sym, Resolution: res, Before: time.Unix(before, 0).UTC()}, nil
+	}
+
 	explicit := q.Has("resolution") || q.Has("from") || q.Has("to")
 	if q.Has("period") == explicit {
 		return Query{}, ErrInvalidQuery

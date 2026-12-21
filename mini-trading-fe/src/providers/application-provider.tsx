@@ -4,6 +4,7 @@ import { useEffect, useState, type PropsWithChildren } from 'react';
 import { FeatureApiContext } from '@/providers/feature-api-context';
 import { SessionContext } from '@/providers/session-context';
 import {
+  ChartSessionsContext,
   ConnectionStoreContext,
   LiveQuotesStoreContext,
   QuoteSubscriptionsContext,
@@ -35,7 +36,7 @@ export function ApplicationProvider({
           <ConnectionStoreContext value={runtime.connectionStore}>
             <LiveQuotesStoreContext value={runtime.liveQuotesStore}>
               <QuoteSubscriptionsContext value={runtime.subscriptions}>
-                {children}
+                <ChartSessionsContext value={runtime.chartSessions}>{children}</ChartSessionsContext>
               </QuoteSubscriptionsContext>
             </LiveQuotesStoreContext>
           </ConnectionStoreContext>

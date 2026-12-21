@@ -4,6 +4,17 @@
 
 **Inputs**: [`spec.md`](./spec.md) (with its 2026-12-19 clarification), `backend-service/.specify/memory/constitution.md`, [`../00-architecture.md`](../00-architecture.md) §6 and §6.1, [`../go-conventions.md`](../go-conventions.md), and the patterns of features 002–004 (`sdk/alpaca` client, `instruments` cache, `watchlist` routes).
 
+## Backward pagination amendment · API 0.3.0
+
+Period loads check for earlier bars with the same cached read used by the next scroll.
+A resolution and an exclusive before timestamp select the latest 201 available bars, even
+across empty windows. The SDK uses descending order, an explicit Unix epoch start, and
+an inclusive provider end one second before the cursor. It follows partial provider pages.
+The repository returns ascending candles. The service keeps the newest 200 and uses the
+extra candle to set hasMore. A nonempty cursor page starts at its first candle and ends
+at the supplied before. A terminal empty page starts at zero. Fixed windows keep their
+existing behaviour for reconstruction. Deploy the API before the frontend.
+
 ## Summary
 
 `GET /v1/instruments/{symbol}/bars` returns one instrument's bars for the detail-screen chart, by period or by explicit window. It lives in the existing stub package `services/trading/internal/bars`, layered handler → service → repositories, behind `middleware.NoStore` and `middleware.RequireAuth`. The service resolves the window with pure functions (sessions from the exchange calendar for stocks, trailing for crypto), rounds it to the bar grid, checks the 2,000-bar cap, and asks the repository for bars. The repository finds the asset class, fetches bars from Alpaca through `sdk/alpaca`, and keeps results per (symbol, resolution, window) for up to an hour, serving kept copies when Alpaca fails. Symbol validation moves out of the watchlist into a shared `internal/symbol` package.
@@ -55,7 +66,7 @@ The design input changes three spec requirements. The plan follows the design in
 |---|---|---|---|
 | FR-016, edge case "`to` in the future" | cut a future `to` to now | explicit `to > now + 60s` → 400 `invalid_window`; period windows end at `now` rounded **up**, so the reported `to` can be up to one bar in the future | Rounding to the bar grid keeps cache keys stable within a bar and makes windows tile |
 | FR-020 | report the window "after any moving or cutting" | reports it after moving and **rounding** | same |
-| FR-021 | `hasMore` = a bar exists before the window start | `hasMore = len(points) > 0` | Costs no extra upstream call. The app makes one extra (empty) request at the very start of an instrument's history |
+| FR-021 | Earlier bars exist | Period and cursor pages use a cached descending lookup, 200 candles plus one extra | Sparse windows cannot prove exhaustion. Fixed windows keep the nonempty indicator for compatibility. |
 
 ## Project structure
 

@@ -17,7 +17,7 @@ interface PeriodTabsProps<T extends string> {
 /** Equal-width pills that fill the row. `SegmentedTabs` is the other style: it hugs its text. */
 export function PeriodTabs<T extends string>({ tabs, selected, onSelect }: PeriodTabsProps<T>) {
   return (
-    <View style={styles.row}>
+    <View style={styles.row} accessibilityRole="tablist">
       {tabs.map((tab) => {
         const isSelected = tab.id === selected;
         return (

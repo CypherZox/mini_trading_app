@@ -1,17 +1,19 @@
 import { decodeBarsPage } from '@/api/history/decode-bars-page';
 import type { ApiClient } from '@/api/http/api-client';
-import type { BarsPage, HistoryPeriod, HistoryWindow } from '@/domain/history/history';
+import type { BarsPage, HistoryCursor, HistoryPeriod, HistoryWindow } from '@/domain/history/history';
 import type { InstrumentSymbol } from '@/domain/symbols/normalize-symbol';
 
-/** Either a period or an explicit window. The backend refuses a mixture, and so do these types. */
+/** Periods, scroll cursors and fixed candle-repair windows are mutually exclusive. */
 export type HistoryRequest =
   | {
       readonly period: HistoryPeriod;
       readonly resolution?: never;
+      readonly before?: never;
       readonly from?: never;
       readonly to?: never;
     }
-  | (HistoryWindow & { readonly period?: never });
+  | (HistoryWindow & { readonly period?: never; readonly before?: never })
+  | (HistoryCursor & { readonly period?: never; readonly from?: never; readonly to?: never });
 
 export interface HistoryApi {
   getBars(
@@ -27,12 +29,12 @@ export interface HistoryApiDependencies {
 
 export function createHistoryApi({ client }: HistoryApiDependencies): HistoryApi {
   return {
-    getBars: (symbol, { period, resolution, from, to }, signal) =>
+    getBars: (symbol, { period, resolution, from, to, before }, signal) =>
       client.request({
         method: 'GET',
         // A normalized symbol holds only characters that are safe in a path.
         path: `/v1/instruments/${symbol}/bars`,
-        query: { period, resolution, from, to },
+        query: { period, resolution, from, to, before },
         signal,
         decode: decodeBarsPage,
       }),

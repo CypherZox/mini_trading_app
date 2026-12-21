@@ -266,8 +266,8 @@ describe('price history', () => {
 
     expect(queries()).toEqual([
       'period=1D',
-      'resolution=5Min&from=1797526800&to=1797584400',
-      'resolution=5Min&from=1797450000&to=1797500000',
+      'resolution=5Min&before=1797584400',
+      'resolution=5Min&before=1797500000',
     ]);
     await act(settlePromises);
   });

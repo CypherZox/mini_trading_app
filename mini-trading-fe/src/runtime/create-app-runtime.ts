@@ -12,6 +12,7 @@ import type { FeatureApi } from '@/providers/feature-api-context';
 import type { SessionStatusSource } from '@/providers/session-context';
 import type { ConnectionStoreReader } from '@/providers/streaming-contexts';
 import { createQueryClient } from '@/query/client/create-query-client';
+import { createHistoryWindows } from '@/query/history/history-window-query-options';
 import { createAppLifecycle } from '@/runtime/lifecycle/app-lifecycle';
 import type { Platform } from '@/runtime/platform';
 import { createCredentialStorage } from '@/storage/credentials/credential-storage';
@@ -20,6 +21,7 @@ import {
   createLiveQuotesStore,
   type LiveQuotesReader,
 } from '@/stores/live-quotes/live-quotes-store';
+import { createChartCoordinator, type ChartSessions } from '@/streaming/chart/chart-coordinator';
 import { createConnectionManager } from '@/streaming/connection/connection-manager';
 import { createSocketTransport } from '@/streaming/connection/socket-transport';
 import { createLiveQuotes, type QuoteScopes } from '@/streaming/quotes/live-quotes';
@@ -32,6 +34,7 @@ export interface AppRuntime {
   readonly connectionStore: ConnectionStoreReader;
   readonly liveQuotesStore: LiveQuotesReader;
   readonly subscriptions: QuoteScopes;
+  readonly chartSessions: ChartSessions;
   start(): void;
   /** Releases the socket, timers and listeners. It can be started again. */
   stop(): void;
@@ -83,18 +86,33 @@ export function createAppRuntime({ environment, platform }: AppRuntimeDependenci
     focus: platform.focus,
   });
 
+  const queryClient = createQueryClient();
+  const history = createHistoryApi({ client });
+  const windows = createHistoryWindows({ queryClient, api: history });
+
   return {
-    queryClient: createQueryClient(),
+    queryClient,
     featureApi: {
       instruments: createInstrumentsApi({ client }),
       watchlist: createWatchlistApi({ client }),
-      history: createHistoryApi({ client }),
+      history,
     },
     // Not the manager itself, which can return tokens.
     session: { getStatus: session.getStatus, subscribe: session.subscribe },
     connectionStore,
     liveQuotesStore,
     subscriptions: { acquire: liveQuotes.acquire, openScope: liveQuotes.openScope },
+    chartSessions: {
+      open: (symbol) =>
+        createChartCoordinator({
+          symbol,
+          connection,
+          connectionStore,
+          windows,
+          scheduleFrame: platform.scheduleFrame,
+          now,
+        }),
+    },
 
     start() {
       // Listens first, so that it can't miss the connection becoming ready.

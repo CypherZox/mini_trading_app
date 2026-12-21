@@ -35,6 +35,10 @@ func (s *service) Bars(ctx context.Context, symbol string, values url.Values) (R
 		return Result{}, err
 	}
 
+	if !q.Before.IsZero() {
+		return s.olderPage(ctx, q, kind)
+	}
+
 	var sessions []Session
 	if kind == Stock {
 		// Every rule needs at most the month of the window's end and the one before it.
@@ -58,9 +62,40 @@ func (s *service) Bars(ctx context.Context, symbol string, values url.Values) (R
 	if err != nil {
 		return Result{}, err
 	}
-	// Cheaper than asking Alpaca whether anything is older: the app stops after one empty page
-	// (plan, FR-021 deviation).
-	result.HasMore = len(points) > 0
+	// Fixed windows supply candle constituents. Only the chart period needs a cursor probe.
+	if q.Period != "" {
+		earlier, err := s.repo.Before(ctx, q.Symbol, kind, q.Resolution, w.From)
+		if err != nil {
+			return Result{}, err
+		}
+		result.HasMore = len(earlier) > 0
+	} else {
+		result.HasMore = len(points) > 0
+	}
+	result.Bars = points
+	return result, nil
+}
+
+const historyPageSize = 200
+
+func (s *service) olderPage(ctx context.Context, q Query, kind Kind) (Result, error) {
+	// Keep a valid half-open interval even if the cursor has exhausted the feed.
+	result := Result{Symbol: q.Symbol, Resolution: q.Resolution, Window: Window{From: time.Unix(0, 0).UTC(), To: q.Before}}
+	if kind == Unknown {
+		return result, nil
+	}
+	points, err := s.repo.Before(ctx, q.Symbol, kind, q.Resolution, q.Before)
+	if err != nil {
+		return Result{}, err
+	}
+	// The oldest extra candle belongs to the next request. Never mutate the cached slice.
+	if len(points) > historyPageSize {
+		result.HasMore = true
+		points = points[len(points)-historyPageSize:]
+	}
+	if len(points) > 0 {
+		result.Window.From = points[0].Time
+	}
 	result.Bars = points
 	return result, nil
 }
